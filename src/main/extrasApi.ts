@@ -7,12 +7,14 @@ import type {
   CreateCalendarEventInput,
   UpdateCalendarEventInput,
   PushVapidKeyResult,
+  ReplySuggestionsResult,
   ScheduledMessageItem,
 } from '../shared/extras';
 import {
   normalizeAiTextResult,
   normalizeCalendarEventsDetailed,
   normalizeCalendarMentionableUsers,
+  normalizeReplySuggestionsResult,
   normalizeScheduledMessages,
   normalizeVapidPublicKey,
   sanitizeAiApiError,
@@ -322,6 +324,28 @@ export async function generateAiReply(
   }
 
   return { ok: true, data: normalizeAiTextResult(result.data) };
+}
+
+export async function suggestReplies(
+  token: string,
+  payload: {
+    messageContent: string;
+    senderName?: string;
+    context?: string;
+  },
+): Promise<ApiResult<ReplySuggestionsResult>> {
+  const result = await apiPost<unknown>(
+    `${API_BASE_URL}/ai/suggest-replies`,
+    token,
+    'AI Suggest Replies API',
+    payload,
+  );
+
+  if (!result.ok) {
+    return { ...result, error: sanitizeAiApiError(result.error) };
+  }
+
+  return { ok: true, data: normalizeReplySuggestionsResult(result.data) };
 }
 
 export async function parseFlexCommand(

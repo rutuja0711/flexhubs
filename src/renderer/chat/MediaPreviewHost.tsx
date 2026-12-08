@@ -36,6 +36,15 @@ export function openFileAttachmentPreview(item: ChatFilePreviewItem): void {
   openFileAttachmentPreviewHandler?.(item);
 }
 
+export function openMediaPreviewGallery(playlist: MediaPreviewItem[], startIndex: number): void {
+  if (!playlist.length) {
+    return;
+  }
+
+  const index = Math.min(Math.max(0, startIndex), playlist.length - 1);
+  openPreviewHandler?.(playlist, index);
+}
+
 export function openMediaPreview(item: MediaPreviewItem): void {
   const elements = document.querySelectorAll('.js-media-preview-item');
   const playlist: MediaPreviewItem[] = [];

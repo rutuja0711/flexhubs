@@ -48,6 +48,13 @@ import { useToast } from '../ui/Toast';
 import { MessageReplyPreview } from './MessageContent';
 import { AttachmentComposerOverlay } from './AttachmentComposerOverlay';
 import { MediaPicker, type MediaPickerTab } from './MediaPicker';
+import { fetchMediaBlob } from '../mediaBlob';
+import {
+  extractClipboardImageFiles,
+  extractImageFileFromClipboardHtml,
+  extractImageUrlFromClipboardHtml,
+  normalizePastedImageFile,
+} from './clipboardImage';
 import {
   buildPendingAttachment,
   revokePendingAttachment,
@@ -73,6 +80,7 @@ type MessageInputProps = {
   onSend: () => void;
   onSendMedia?: (item: GifPickerItem, kind: 'gif' | 'sticker') => void;
   onSendFile?: (file: File, caption?: string) => void;
+  onSendFiles?: (files: File[], caption?: string) => void;
   onSendVoice?: (file: File, caption?: string) => void;
   onPollCreated?: () => void;
   onScheduled?: (item?: ScheduledMessageItem) => void;
@@ -265,6 +273,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(fu
   onSend,
   onSendMedia,
   onSendFile,
+  onSendFiles,
   onSendVoice,
   onPollCreated,
   onScheduled,
@@ -911,20 +920,37 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(fu
       return;
     }
 
-    const fromItems = Array.from(event.clipboardData.items)
-      .filter((item) => item.kind === 'file')
-      .map((item) => item.getAsFile())
-      .filter((file): file is File => file !== null);
+    const files = extractClipboardImageFiles(event.clipboardData);
+    const htmlImage =
+      files.length === 0 ? extractImageFileFromClipboardHtml(event.clipboardData) : null;
+    const pasteFiles = htmlImage ? [htmlImage] : files;
 
-    const fromFiles = Array.from(event.clipboardData.files);
-    const files = fromItems.length > 0 ? fromItems : fromFiles;
+    if (pasteFiles.length > 0) {
+      event.preventDefault();
+      addFilesToComposer(pasteFiles);
+      return;
+    }
 
-    if (!files.length) {
+    const remoteImageUrl =
+      files.length === 0 ? extractImageUrlFromClipboardHtml(event.clipboardData) : null;
+    if (!remoteImageUrl) {
       return;
     }
 
     event.preventDefault();
-    addFilesToComposer(files);
+    void (async () => {
+      try {
+        const blob = await fetchMediaBlob(remoteImageUrl);
+        const mime = blob.type && blob.type.startsWith('image/') ? blob.type : 'image/png';
+        addFilesToComposer([
+          normalizePastedImageFile(
+            new File([blob], `pasted-image-${Date.now()}.png`, { type: mime }),
+          ),
+        ]);
+      } catch {
+        toast.error('Could not paste image from clipboard.');
+      }
+    })();
   };
   const aiDisabled = disabled || isSending || aiBusy;
 
@@ -1180,9 +1206,21 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(fu
     }
 
     if (pendingAttachments.length > 0) {
-      pendingAttachments.forEach((attachment, index) => {
-        onSendFile?.(attachment.file, index === 0 ? (value.trim() || undefined) : undefined);
-      });
+      const caption = value.trim() || undefined;
+      const imageBatch =
+        pendingAttachments.length > 1 &&
+        pendingAttachments.every((attachment) => attachment.isImage);
+
+      if (imageBatch && onSendFiles) {
+        onSendFiles(
+          pendingAttachments.map((attachment) => attachment.file),
+          caption,
+        );
+      } else {
+        pendingAttachments.forEach((attachment, index) => {
+          onSendFile?.(attachment.file, index === 0 ? caption : undefined);
+        });
+      }
       clearPendingAttachments();
       handleChange('');
       return;

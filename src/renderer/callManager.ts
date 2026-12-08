@@ -29,7 +29,11 @@ import {
   parseCallLogContent,
 } from '../shared/calls';
 import { readPersistedDirectChatMetadata } from './directChatMetadataStorage';
-import { applyPreferredCallInputToLiveKitRoom } from './call/applyCallInputDevice';
+import {
+  applyPreferredCallOutputToLiveKitRoom,
+  enableLocalMicrophoneForLiveKitRoom,
+} from './call/applyCallInputDevice';
+import { unlockRoomAudioPlayback } from './call/callRemoteAudioPlayback';
 import type { HubMemberSummary } from './call/hubMemberUtils';
 import { readHubMembersFromBootstrapPayload } from './call/hubMemberUtils';
 import { captureDesktopSource } from './call/captureDesktopSource';
@@ -68,7 +72,6 @@ import {
   isCallSignalingReady,
   isUserCallChannelSubscribed,
   refreshCallSignalingAuth,
-  reSubscribeUserCallChannel,
   releaseDirectCallPeerChannel,
   sendSignalWithRetries,
   syncHubCallChannels,
@@ -123,6 +126,14 @@ type UseCallManagerOptions = {
 
 const CALL_SIGNALING_REFRESH_MS = 50 * 60 * 1000;
 const CALL_SIGNALING_HEALTH_MS = 30 * 1000;
+
+function readDesktopCallMediaUrlOverride(): string | undefined {
+  const fromVite = import.meta.env.VITE_LIVEKIT_URL;
+  if (typeof fromVite === 'string' && fromVite.trim()) {
+    return fromVite.trim();
+  }
+  return undefined;
+}
 const OUTGOING_RING_MS = 90_000;
 const INCOMING_RING_MS = 90_000;
 const SIGNAL_REPEAT_MS = 1_000;
@@ -678,8 +689,14 @@ export function useCallManager({
       }
 
       const room = new Room({
-        adaptiveStream: true,
+        adaptiveStream: false,
         dynacast: true,
+        disconnectOnPageLeave: false,
+        audioCaptureDefaults: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
       });
 
       const syncRemoteParticipants = () => {
@@ -755,7 +772,11 @@ export function useCallManager({
       roomRef.current = room;
       setActiveRoom(room);
 
-      const liveKitUrl = normalizeLiveKitUrlForDesktop(tokenResult.url, API_BASE_URL);
+      const liveKitUrl = normalizeLiveKitUrlForDesktop(
+        tokenResult.url,
+        API_BASE_URL,
+        readDesktopCallMediaUrlOverride(),
+      );
 
       logCallDebug('[Calls] Connecting LiveKit', {
         url: liveKitUrl,
@@ -766,20 +787,24 @@ export function useCallManager({
       const rtcConfig = buildLiveKitRtcConfig(tokenResult);
 
       try {
-        await room.connect(
-          liveKitUrl,
-          tokenResult.token,
-          rtcConfig ? { rtcConfig } : undefined,
-        );
+        await room.connect(liveKitUrl, tokenResult.token, {
+          autoSubscribe: true,
+          peerConnectionTimeout: 30_000,
+          websocketTimeout: 25_000,
+          ...(rtcConfig ? { rtcConfig } : {}),
+        });
       } catch (error) {
         logCallDebug('[Calls] LiveKit connect failed', error instanceof Error ? error.message : error);
         throw new Error(formatCallMediaError(error));
       }
 
       try {
-        await room.localParticipant.setMicrophoneEnabled(true);
-        await applyPreferredCallInputToLiveKitRoom(room);
+        await enableLocalMicrophoneForLiveKitRoom(room);
+        await applyPreferredCallOutputToLiveKitRoom(room);
         setMicEnabled(true);
+        logCallDebug('[Calls] Local microphone publishing', {
+          published: room.localParticipant.getTrackPublication(Track.Source.Microphone)?.track != null,
+        });
       } catch (error) {
         logCallDebug('[Calls] Microphone enable failed', error instanceof Error ? error.message : error);
         throw new Error(formatCallMediaError(error));
@@ -809,8 +834,8 @@ export function useCallManager({
       syncRemoteParticipants();
 
       try {
-        await room.startAudio();
-        logCallDebug('[Calls] Remote audio started');
+        const unlocked = await unlockRoomAudioPlayback(room);
+        logCallDebug('[Calls] Remote audio started', { unlocked, canPlayback: room.canPlaybackAudio });
       } catch (error) {
         logCallDebug(
           '[Calls] startAudio failed',
@@ -1586,8 +1611,6 @@ export function useCallManager({
 
     void connectSignaling();
 
-    let healthPasses = 0;
-
     const healthTimer = window.setInterval(() => {
       void (async () => {
         if (cancelled || !currentUserId) {
@@ -1595,17 +1618,10 @@ export function useCallManager({
         }
 
         try {
-          healthPasses += 1;
-
           if (!isCallSignalingReady() || !isUserCallChannelSubscribed()) {
             logCallDebug('[Calls] Reconnecting call signaling');
             await connectSignaling();
             return;
-          }
-
-          if (healthPasses % 4 === 0) {
-            logCallDebug('[Calls] Refreshing user call channel subscription');
-            await reSubscribeUserCallChannel(currentUserId, getUserCallChannelHandlers());
           }
 
           await syncHubChannels();
@@ -2682,7 +2698,11 @@ export function useCallManager({
     const next = !room.localParticipant.isMicrophoneEnabled;
 
     try {
-      await room.localParticipant.setMicrophoneEnabled(next);
+      if (next) {
+        await enableLocalMicrophoneForLiveKitRoom(room);
+      } else {
+        await room.localParticipant.setMicrophoneEnabled(false);
+      }
       syncLocalMediaFromRoom(room);
     } catch (error) {
       reportError(formatCallMediaError(error));

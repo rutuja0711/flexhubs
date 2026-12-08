@@ -3,6 +3,8 @@ import {
   isCallLogMessage as isCallLogContent,
   parseCallLogContent,
 } from './calls';
+import type { LinkPreviewSummary } from './linkPreview';
+import { isMapPreviewUrl, mapPreviewFallbackLabel } from './linkPreview';
 import {
   isCalendarEventAnnouncementMessage as isCalendarEventAnnouncementContent,
   parseCalendarEventAnnouncementContent,
@@ -209,7 +211,59 @@ export type MessageItem = {
   threadRootId?: string;
   threadReplyCount?: number;
   deletedForEveryone?: boolean;
+  linkPreviews?: LinkPreviewSummary[];
+  /** When set (2+ URLs), render mobile-style image collage in the thread. */
+  galleryImageUrls?: string[];
+  /** Client-issued id grouping images sent together in one album (persisted locally). */
+  photoAlbumId?: string;
 };
+
+export type { LinkPreviewSummary };
+
+function normalizeLinkPreviewEntry(value: unknown): LinkPreviewSummary | null {
+  const record = asRecord(value);
+  if (!record) {
+    return null;
+  }
+
+  const url = readString(record.url);
+  if (!url) {
+    return null;
+  }
+
+  let title = readString(record.title);
+  let description = readString(record.description);
+  const imageUrl = readString(record.imageUrl) ?? readString(record.image);
+  const siteName = readString(record.siteName) ?? readString(record.site);
+
+  if (isMapPreviewUrl(url) && !title) {
+    const fallback = mapPreviewFallbackLabel(url);
+    title = fallback.title;
+    description = description ?? fallback.description;
+  }
+
+  return {
+    url,
+    title: title ?? null,
+    description: description ?? null,
+    imageUrl: imageUrl ?? null,
+    siteName: siteName ?? null,
+  };
+}
+
+export function normalizeLinkPreviews(payload: unknown): LinkPreviewSummary[] {
+  if (!payload) {
+    return [];
+  }
+
+  const list = Array.isArray(payload)
+    ? payload
+  : extractArray(asRecord(payload), ['linkPreviews', 'previews', 'items', 'data']);
+
+  return list
+    .map(normalizeLinkPreviewEntry)
+    .filter((item): item is LinkPreviewSummary => item !== null);
+}
 
 const threadReplyMessageIds = new Set<string>();
 const threadRootByMessageId = new Map<string, string>();
@@ -937,6 +991,31 @@ function resolveMergedEditedContent(
   };
 }
 
+const MESSAGE_DELIVERY_STATUS_RANK: Record<
+  NonNullable<MessageItem['status']>,
+  number
+> = {
+  failed: 0,
+  sending: 1,
+  delivered: 2,
+  seen: 3,
+};
+
+export function mergeMessageDeliveryStatus(
+  a: MessageItem['status'],
+  b: MessageItem['status'],
+): MessageItem['status'] {
+  if (!a) {
+    return b ?? null;
+  }
+
+  if (!b) {
+    return a;
+  }
+
+  return MESSAGE_DELIVERY_STATUS_RANK[a] >= MESSAGE_DELIVERY_STATUS_RANK[b] ? a : b;
+}
+
 export function mergeMessageUpdates(
   previous: MessageItem,
   incoming: MessageItem,
@@ -980,7 +1059,7 @@ export function mergeMessageUpdates(
     deletedForEveryone: isDeletedMessage(incoming)
       ? true
       : previous.deletedForEveryone ?? incoming.deletedForEveryone,
-    status: incoming.status ?? previous.status,
+    status: mergeMessageDeliveryStatus(previous.status, incoming.status),
     readBy: incoming.readBy.length > 0 ? incoming.readBy : previous.readBy,
     poll: incoming.poll ?? previous.poll,
   };
@@ -1329,7 +1408,39 @@ export function extractMessageMedia(record: Record<string, unknown>, content: st
     : null;
 
   if (jsonContent) {
-    pushMedia(readMediaFromObject(jsonContent, normalizeMediaKind(jsonContent.type, 'gif')));
+    const nestedLists = [
+      jsonContent.attachments,
+      jsonContent.images,
+      jsonContent.files,
+      jsonContent.media,
+    ];
+
+    let nestedPushed = false;
+
+    for (const list of nestedLists) {
+      if (!Array.isArray(list)) {
+        continue;
+      }
+
+      for (const entry of list) {
+        const entryRecord = asRecord(entry);
+        if (!entryRecord) {
+          continue;
+        }
+
+        pushMedia(
+          readMediaFromObject(
+            entryRecord,
+            normalizeMediaKind(entryRecord.type ?? entryRecord.kind ?? jsonContent.type, 'image'),
+          ),
+        );
+        nestedPushed = true;
+      }
+    }
+
+    if (!nestedPushed) {
+      pushMedia(readMediaFromObject(jsonContent, normalizeMediaKind(jsonContent.type, 'gif')));
+    }
   }
 
   if (trimmedContent && isLikelyMediaUrl(trimmedContent)) {
@@ -1862,6 +1973,158 @@ export function formatMessageSeenByDetail(readers: MessageReadReceipt[]): string
   return `${readers[0].name}, ${readers[1].name}, and ${remaining} other${remaining === 1 ? '' : 's'}`;
 }
 
+export function farthestMessageIdInTimeline(
+  messages: MessageItem[],
+  messageIds: string[],
+): string | null {
+  let bestIndex = -1;
+  let bestId: string | null = null;
+
+  for (const id of messageIds) {
+    const index = messages.findIndex((message) => message.id === id);
+    if (index > bestIndex) {
+      bestIndex = index;
+      bestId = id;
+    }
+  }
+
+  return bestId;
+}
+
+/** Apply peer read receipts from a realtime `message:read` payload (immediate double-tick). */
+export function applyRealtimePeerMessageRead(
+  messages: MessageItem[],
+  payload: { userId: string; messageIds: string[] },
+  currentUserId: string | null,
+): MessageItem[] {
+  if (!currentUserId || payload.messageIds.length === 0 || payload.userId === currentUserId) {
+    return messages;
+  }
+
+  const readerId = payload.userId;
+
+  const readIdSet = new Set(payload.messageIds);
+  let farthestIndex = -1;
+
+  for (const id of payload.messageIds) {
+    const index = messages.findIndex((message) => message.id === id);
+    if (index > farthestIndex) {
+      farthestIndex = index;
+    }
+  }
+
+  const readAt = new Date().toISOString();
+  let changed = false;
+
+  const next = messages.map((message, index) => {
+    if (!message.isOwn || message.status === 'sending') {
+      return message;
+    }
+
+    const shouldMark =
+      readIdSet.has(message.id) || (farthestIndex >= 0 && index <= farthestIndex);
+
+    if (!shouldMark) {
+      return message;
+    }
+
+    const existingReaders = message.readBy ?? [];
+    const hasReader = existingReaders.some((reader) => reader.userId === readerId);
+    const nextStatus = message.status === 'seen' ? 'seen' : 'seen';
+    const nextReadBy = hasReader
+      ? existingReaders
+      : [...existingReaders, { userId: readerId, name: 'Member', readAt }];
+
+    if (message.status === nextStatus && hasReader) {
+      return message;
+    }
+
+    changed = true;
+    return {
+      ...message,
+      status: nextStatus,
+      readBy: nextReadBy,
+    };
+  });
+
+  return changed ? next : messages;
+}
+
+export function patchConversationDetailsForPeerRead(
+  details: Record<string, unknown> | null,
+  readerUserId: string,
+  farthestReadMessageId: string,
+  messages: MessageItem[],
+  currentUserId: string | null,
+): Record<string, unknown> | null {
+  if (!details || !farthestReadMessageId || readerUserId === currentUserId) {
+    return details;
+  }
+
+  const existingPeer =
+    readString(details.peerLastReadMessageId) ??
+    readString(details.otherLastReadMessageId);
+
+  if (
+    existingPeer &&
+    existingPeer !== farthestReadMessageId &&
+    memberHasReadMessage(existingPeer, farthestReadMessageId, messages)
+  ) {
+    return details;
+  }
+
+  const next: Record<string, unknown> = { ...details };
+  next.peerLastReadMessageId = farthestReadMessageId;
+  next.otherLastReadMessageId = farthestReadMessageId;
+  next.lastSeenByOtherMessageId = farthestReadMessageId;
+
+  for (const key of ['members', 'participants', 'users'] as const) {
+    const value = next[key];
+    if (!Array.isArray(value)) {
+      continue;
+    }
+
+    next[key] = value.map((entry) => {
+      const member = asRecord(entry);
+      if (!member) {
+        return entry;
+      }
+
+      const user = asRecord(member.user) ?? member;
+      const memberId =
+        readString(user.id) ??
+        readString(member.userId) ??
+        readString(member.id);
+
+      if (!memberId || memberId !== readerUserId) {
+        return entry;
+      }
+
+      const patchedMember = {
+        ...member,
+        lastReadMessageId: farthestReadMessageId,
+        readUpToMessageId: farthestReadMessageId,
+        lastSeenMessageId: farthestReadMessageId,
+      };
+
+      if (member.user && typeof member.user === 'object') {
+        return {
+          ...patchedMember,
+          user: {
+            ...(asRecord(member.user) ?? {}),
+            lastReadMessageId: farthestReadMessageId,
+            readUpToMessageId: farthestReadMessageId,
+          },
+        };
+      }
+
+      return patchedMember;
+    });
+  }
+
+  return next;
+}
+
 export function applyMessageReadReceipts(
   messages: MessageItem[],
   peerLastReadIds: string[],
@@ -1888,7 +2151,9 @@ export function applyMessageReadReceipts(
       return message;
     }
 
-    const seen = farthestSeenIndex >= 0 && index <= farthestSeenIndex;
+    const seenFromReceipts = message.readBy.length > 0;
+    const seenFromCursor = farthestSeenIndex >= 0 && index <= farthestSeenIndex;
+    const seen = seenFromReceipts || seenFromCursor;
     return {
       ...message,
       status: seen ? 'seen' : message.status === 'sending' ? 'sending' : 'delivered',
@@ -2162,7 +2427,10 @@ function messageContentMatchesMediaUrl(
 }
 
 export function isMediaOnlyMessage(
-  message: Pick<MessageItem, 'content' | 'media' | 'messageType' | 'deletedForEveryone'>,
+  message: Pick<
+    MessageItem,
+    'content' | 'media' | 'messageType' | 'deletedForEveryone' | 'galleryImageUrls'
+  >,
 ): boolean {
   if (isDeletedMessage(message)) {
     return false;
@@ -2177,6 +2445,10 @@ export function isMediaOnlyMessage(
 
   if (trimmedContent && messageContentMatchesMediaUrl(trimmedContent, message.media)) {
     trimmedContent = '';
+  }
+
+  if (message.galleryImageUrls && message.galleryImageUrls.length >= 2) {
+    return !trimmedContent;
   }
 
   if (trimmedContent || message.media.length === 0) {
@@ -2546,6 +2818,41 @@ export function normalizeMessage(record: Record<string, unknown>, index: number)
         ? record.repliesCount 
         : Array.isArray(record.replies) ? record.replies.length : 0,
     deletedForEveryone,
+    linkPreviews: deletedForEveryone
+      ? []
+      : normalizeLinkPreviews(record.linkPreviews ?? record.linkPreview),
+    galleryImageUrls: (() => {
+      if (deletedForEveryone) {
+        return undefined;
+      }
+
+      const urls: string[] = [];
+      const pushUrl = (raw: unknown) => {
+        const value = readString(raw);
+        if (!value) return;
+        if (!urls.includes(value)) {
+          urls.push(value);
+        }
+      };
+
+      const imagesField = record.images ?? record.imageUrls;
+      if (Array.isArray(imagesField)) {
+        for (const entry of imagesField) {
+          if (typeof entry === 'string') {
+            pushUrl(entry);
+          } else {
+            const item = asRecord(entry);
+            pushUrl(item?.url ?? item?.fileUrl ?? item?.uri);
+          }
+        }
+      }
+
+      if (urls.length >= 2) {
+        return urls;
+      }
+
+      return undefined;
+    })(),
   };
 }
 

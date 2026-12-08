@@ -435,9 +435,7 @@ export function normalizeFriendRelationship(payload: unknown): FriendRelationshi
   const blockedByMe =
     record.blockedByMe === true ||
     record.viewerBlocked === true ||
-    record.hasBlocked === true ||
-    (record.isBlocked === true && !isBlockedByUser);
-  const isBlocked = record.isBlocked === true || blockedByMe || isBlockedByUser;
+    record.isBlocked === true;
 
   return {
     isFriend: record.isFriend === true,
@@ -446,7 +444,7 @@ export function normalizeFriendRelationship(payload: unknown): FriendRelationshi
     requestSent: record.requestSent === true,
     requestReceived: record.requestReceived === true,
     requestId: readString(record.requestId),
-    isBlocked,
+    isBlocked: blockedByMe,
     isBlockedByUser,
     blockedYou: isBlockedByUser,
     blockedByMe,

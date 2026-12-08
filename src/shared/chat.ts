@@ -1,4 +1,4 @@
-import { normalizeUploadUrl, resolveAvatarUrl } from './profile';
+import { normalizeUploadUrl, readUserStatusMessage, resolveAvatarUrl } from './profile';
 import { decoratePreviewText, formatMessagePreview, normalizeMessage } from './messages';
 
 export type ConversationKind = 'direct' | 'hub';
@@ -658,6 +658,74 @@ function inferLivePresenceFromRecord(record: Record<string, unknown>): PresenceS
   }
 
   return null;
+}
+
+function readDirectPeerUserRecord(
+  record: Record<string, unknown>,
+  viewerUserId: string | null,
+): Record<string, unknown> | null {
+  if (inferKind(record) !== 'direct') {
+    return null;
+  }
+
+  const viewerId = viewerUserId ?? readViewerUserId(record);
+
+  for (const key of ['members', 'participants', 'users']) {
+    const value = record[key];
+
+    if (!Array.isArray(value)) {
+      continue;
+    }
+
+    for (const entry of value) {
+      const member = asRecord(entry);
+
+      if (!member) {
+        continue;
+      }
+
+      const user = asRecord(member.user) ?? asRecord(member.profile) ?? member;
+      const userId =
+        readString(user.id) ??
+        readString(member.userId) ??
+        readString(member.id);
+
+      if (!userId || userId === viewerId) {
+        continue;
+      }
+
+      return user;
+    }
+  }
+
+  for (const key of ['otherUser', 'peer', 'recipient', 'participant', 'partner', 'dmUser'] as const) {
+    const nestedUser = asRecord(record[key]);
+
+    if (!nestedUser) {
+      continue;
+    }
+
+    const nestedId =
+      readString(nestedUser.id) ??
+      readString(nestedUser.userId) ??
+      readString(nestedUser._id);
+
+    if (nestedId && nestedId !== viewerId) {
+      return nestedUser;
+    }
+  }
+
+  return null;
+}
+
+function readDirectPeerStatusMessage(
+  record: Record<string, unknown>,
+  viewerUserId: string | null,
+): string | null {
+  const peerUser = readDirectPeerUserRecord(record, viewerUserId);
+  const message = peerUser ? readUserStatusMessage(peerUser) : readUserStatusMessage(record);
+
+  return message.trim() ? message.trim() : null;
 }
 
 function readDirectPeerMemberSnapshot(
@@ -1497,6 +1565,10 @@ export function normalizeConversation(
     isChannel: channelFlags.isChannel,
     isGroupConversation: channelFlags.isGroupConversation,
     notificationsSnoozed: readConversationSnoozed(source),
+    peerStatusMessage:
+      inferKind(source) === 'direct' && !isSelf
+        ? readDirectPeerStatusMessage(source, viewerId)
+        : undefined,
     ...readConversationMembers(source),
     ...hubMembership,
   };
@@ -1753,7 +1825,10 @@ export function mergeConversationLists(
       ...(preserveLiveDirectPresence
         ? {
             status: previous.status,
-            peerStatusMessage: previous.peerStatusMessage,
+            peerStatusMessage:
+              previous.peerStatusMessage?.trim() ||
+              conversation.peerStatusMessage?.trim() ||
+              previous.peerStatusMessage,
           }
         : {}),
     });
@@ -2259,8 +2334,10 @@ export function patchDirectConversationMetadata(
   title: string,
   selfDisplayName?: string | null,
   avatarUrl?: string | null,
+  peerStatusMessage?: string | null,
 ): ConversationItem {
   const resolvedTitle = sanitizeDirectDisplayName(title, selfDisplayName, conversation.title);
+  const trimmedStatus = peerStatusMessage?.trim();
 
   return {
     ...conversation,
@@ -2269,6 +2346,11 @@ export function patchDirectConversationMetadata(
     title: resolvedTitle,
     avatarUrl: pickPreferredAvatarUrl(avatarUrl, conversation.avatarUrl),
     avatarInitials: initialsFromName(resolvedTitle),
+    ...(trimmedStatus
+      ? { peerStatusMessage: trimmedStatus }
+      : peerStatusMessage === ''
+        ? { peerStatusMessage: null }
+        : {}),
   };
 }
 

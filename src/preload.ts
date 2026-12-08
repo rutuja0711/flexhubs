@@ -569,6 +569,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     messageContent: string,
   ): Promise<ApiResult<import('./shared/extras').AiTextResult>> =>
     ipcRenderer.invoke('extras:ai-reply', token, messageContent),
+  suggestReplies: (
+    token: string,
+    payloadJson: string,
+  ): Promise<ApiResult<import('./shared/extras').ReplySuggestionsResult>> =>
+    ipcRenderer.invoke('extras:ai-suggest-replies', token, payloadJson),
   parseFlexCommand: (
     token: string,
     input: string,

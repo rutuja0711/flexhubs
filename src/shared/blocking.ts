@@ -46,11 +46,7 @@ export function resolveViewerBlockedByPeer(
     return false;
   }
 
-  if (relationship.isBlockedByUser || relationship.blockedYou) {
-    return true;
-  }
-
-  return relationship.isBlocked === true;
+  return relationship.isBlockedByUser === true || relationship.blockedYou === true;
 }
 
 export function shouldHideMessageFromBlockedUser(

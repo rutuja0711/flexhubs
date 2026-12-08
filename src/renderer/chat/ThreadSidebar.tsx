@@ -13,7 +13,7 @@ import { MessageInput, type MessageInputHandle } from './MessageInput';
 import { formatMessageTimestamp } from './format';
 import { Avatar } from './ChatIcons';
 import { ComposerSuggestionBar } from './ComposerSuggestionBar';
-import { buildQuickReplySuggestions, readQuickReplySourceText } from './quickReplySuggestionRules';
+import { useFlexAiSuggestedReplies } from '../hooks/useFlexAiSuggestedReplies';
 type ThreadSidebarProps = {
   conversationId: string;
   rootMessage: MessageItem;
@@ -58,6 +58,7 @@ export function ThreadSidebar({
   const [isSending, setIsSending] = useState(false);
   const [draftError, setDraftError] = useState('');
   const [replyingToMessage, setReplyingToMessage] = useState<MessageItem | null>(null);
+  const [sendingSuggestionText, setSendingSuggestionText] = useState<string | null>(null);
   const composerRef = useRef<MessageInputHandle>(null);
   const attachmentOverlayRootRef = useRef<HTMLDivElement>(null);
 
@@ -133,28 +134,16 @@ export function ThreadSidebar({
     };
   }, [conversationId, rootMessage.id]);
 
-  const quickReplySuggestions = useMemo(() => {
-    const lastMessage = messages[messages.length - 1];
-    if (lastMessage) {
-      if (lastMessage.isOwn) {
-        return [];
-      }
+  const suggestSourceMessages = useMemo(
+    () => (messages.length > 0 ? messages : [rootMessage]),
+    [messages, rootMessage],
+  );
 
-      const preview = readQuickReplySourceText(lastMessage);
-      if (preview) {
-        return buildQuickReplySuggestions(preview);
-      }
-
-      return [];
-    }
-
-    const rootPreview = readQuickReplySourceText(rootMessage);
-    if (rootPreview) {
-      return buildQuickReplySuggestions(rootPreview);
-    }
-
-    return [];
-  }, [messages, rootMessage]);
+  const flexAiSuggestions = useFlexAiSuggestedReplies({
+    conversationId,
+    messages: suggestSourceMessages,
+    enabled: !replyingToMessage,
+  });
 
   const sendThreadText = async (text: string) => {
     const trimmed = text.trim();
@@ -188,8 +177,11 @@ export function ThreadSidebar({
     await sendThreadText(draft);
   };
 
-  const showQuickReplySuggestions =
-    !draft.trim() && !isSending && quickReplySuggestions.length > 0;
+  const showFlexAiSuggestionRow =
+    !draft.trim() &&
+    !isSending &&
+    flexAiSuggestions.hasTarget &&
+    (flexAiSuggestions.loading || flexAiSuggestions.suggestions.length > 0);
 
   const scheduleThreadRefresh = () => {
     onThreadReplySent?.(rootMessage.id);
@@ -277,12 +269,20 @@ export function ThreadSidebar({
       </div>
 
       <div className="p-3.5 border-t border-app-border/50 bg-app-surface/60 backdrop-blur-md">
-        {showQuickReplySuggestions ? (
+        {showFlexAiSuggestionRow ? (
           <ComposerSuggestionBar
             className="mb-2 -mx-1.5 border-t-0 bg-transparent px-1.5 py-0"
-            suggestions={quickReplySuggestions}
+            suggestions={flexAiSuggestions.suggestions}
+            loading={flexAiSuggestions.loading}
+            refreshing={flexAiSuggestions.refreshing}
+            onRefreshSuggestions={flexAiSuggestions.refresh}
+            sendingText={sendingSuggestionText}
+            sendDisabled={Boolean(sendingSuggestionText)}
             onSelectSuggestion={(text) => {
-              void sendThreadText(text);
+              setSendingSuggestionText(text);
+              void sendThreadText(text).finally(() => {
+                window.setTimeout(() => setSendingSuggestionText(null), 400);
+              });
             }}
           />
         ) : null}

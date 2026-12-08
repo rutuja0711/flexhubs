@@ -129,6 +129,11 @@ export type AiTextResult = {
   snoozeHours: number | null;
 };
 
+export type ReplySuggestionsResult = {
+  suggestions: string[];
+  source: 'ai' | 'fallback';
+};
+
 export type PushVapidKeyResult = {
   publicKey: string;
 };
@@ -1239,6 +1244,21 @@ export function normalizeScheduledMessages(payload: unknown): ScheduledMessageIt
   return list
     .map((entry, index) => normalizeScheduledMessage(entry, index))
     .filter((item): item is ScheduledMessageItem => item !== null);
+}
+
+export function normalizeReplySuggestionsResult(payload: unknown): ReplySuggestionsResult {
+  const record = asRecord(payload) ?? {};
+  const nested = asRecord(record.data) ?? record;
+  const raw = nested.suggestions ?? record.suggestions;
+  const suggestions = Array.isArray(raw)
+    ? raw
+        .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+        .map((item) => item.trim())
+    : [];
+  const sourceRaw = readString(nested.source ?? record.source);
+  const source: ReplySuggestionsResult['source'] = sourceRaw === 'ai' ? 'ai' : 'fallback';
+
+  return { suggestions, source };
 }
 
 export function normalizeAiTextResult(payload: unknown): AiTextResult {

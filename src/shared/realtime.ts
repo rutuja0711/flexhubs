@@ -1194,6 +1194,85 @@ export function isUnreadUpdateEvent(type: string): boolean {
   return normalized.includes('unread') || normalized.includes('notification');
 }
 
+export function isMessageReadEvent(type: string): boolean {
+  const normalized = type.toLowerCase().replace(/_/g, ':');
+
+  if (normalized === 'read') {
+    return true;
+  }
+
+  return normalized === 'message:read' || normalized === 'message.read';
+}
+
+export function extractMessageReadPayload(
+  payload: unknown,
+): { conversationId: string; userId: string; messageIds: string[] } | null {
+  const record = asRecord(unwrapRealtimePayload(payload));
+
+  if (!record) {
+    return null;
+  }
+
+  const conversationId =
+    readString(record.conversationId) ?? readString(record.chatId) ?? readString(record.channelId);
+
+  const userId =
+    readString(record.userId) ?? readString(record.readerId) ?? readString(record.readByUserId);
+
+  const rawIds =
+    record.messageIds ??
+    record.message_ids ??
+    record.ids ??
+    (record.messageId ? [record.messageId] : null);
+
+  const messageIds = Array.isArray(rawIds)
+    ? rawIds
+        .map((id) => readString(id))
+        .filter((id): id is string => Boolean(id))
+    : [];
+
+  if (!conversationId || !userId) {
+    return null;
+  }
+
+  return { conversationId, userId, messageIds };
+}
+
+/** Read/unread badge sync — messageIds may be empty when clearing stale sidebar counts. */
+export function extractMessageReadSyncPayload(
+  payload: unknown,
+): { conversationId: string; userId: string; messageIds: string[] } | null {
+  const record = asRecord(unwrapRealtimePayload(payload));
+
+  if (!record) {
+    return null;
+  }
+
+  const conversationId =
+    readString(record.conversationId) ?? readString(record.chatId) ?? readString(record.channelId);
+
+  const userId =
+    readString(record.userId) ?? readString(record.readerId) ?? readString(record.readByUserId);
+
+  if (!conversationId || !userId) {
+    return null;
+  }
+
+  const rawIds =
+    record.messageIds ??
+    record.message_ids ??
+    record.ids ??
+    (record.messageId ? [record.messageId] : null);
+
+  const messageIds = Array.isArray(rawIds)
+    ? rawIds
+        .map((id) => readString(id))
+        .filter((id): id is string => Boolean(id))
+    : [];
+
+  return { conversationId, userId, messageIds };
+}
+
 export function isCacheInvalidateEvent(type: string): boolean {
   const normalized = type.toLowerCase().replace(/_/g, ':');
   return normalized === 'cache:invalidate' || normalized.includes('cache') && normalized.includes('invalidate');

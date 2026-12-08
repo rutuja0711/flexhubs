@@ -13,6 +13,33 @@ import {
 import { ChatTypingIndicator } from './ChatTypingIndicator';
 import type { ChatTypingParticipant } from '../features/chat/lib/chatPageHelpers';
 
+function shouldShowPeerStatusInSidebar(conversation: ConversationItem): string | null {
+  if (conversation.kind !== 'direct' || conversation.isSelf || conversation.isDraftPreview) {
+    return null;
+  }
+
+  const statusMessage = conversation.peerStatusMessage?.trim();
+  if (!statusMessage) {
+    return null;
+  }
+
+  const preview = conversation.messagePreview?.trim() ?? '';
+  if (!preview) {
+    return statusMessage;
+  }
+
+  const normalizedPreview = preview.toLowerCase();
+  if (
+    normalizedPreview === 'no messages yet' ||
+    normalizedPreview === 'direct message' ||
+    normalizedPreview === 'start chatting'
+  ) {
+    return statusMessage;
+  }
+
+  return null;
+}
+
 type ConversationRowProps = {
   conversation: ConversationItem;
   presenceByUserId: ReadonlyMap<string, PresenceStatus>;
@@ -44,6 +71,7 @@ export const ConversationRow = memo(function ConversationRow({
 }: ConversationRowProps) {
   const displayTitle = conversation.isSelf ? `${conversation.title} (Yourself)` : conversation.title;
   const isDirectChat = conversation.kind !== 'hub' && !conversation.isSelf;
+  const peerStatusSubtitle = shouldShowPeerStatusInSidebar(conversation);
   const peerPresenceVisible =
     isDirectChat &&
     Boolean(conversation.peerUserId) &&
@@ -143,6 +171,10 @@ export const ConversationRow = memo(function ConversationRow({
             <p className="truncate text-xs mt-0.5">
               <span className="text-accent-soft font-medium">Draft: </span>
               <span className="text-app-muted">{conversation.draftPreview}</span>
+            </p>
+          ) : peerStatusSubtitle ? (
+            <p className="truncate text-xs text-app-muted mt-0.5 italic" title={peerStatusSubtitle}>
+              {peerStatusSubtitle}
             </p>
           ) : conversation.subtitle ? (
             <p className="truncate text-xs text-app-muted mt-0.5">{conversation.subtitle}</p>

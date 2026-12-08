@@ -6,9 +6,11 @@ type ComposerSuggestionBarProps = {
   typingParticipants?: ChatTypingParticipant[];
   suggestions?: string[];
   onSelectSuggestion: (text: string) => void;
-  /** Same as message hover “Reply with AI” on the latest incoming message. */
-  onAiReply?: () => void;
-  aiReplyLoading?: boolean;
+  loading?: boolean;
+  refreshing?: boolean;
+  onRefreshSuggestions?: () => void;
+  sendingText?: string | null;
+  sendDisabled?: boolean;
   className?: string;
 };
 
@@ -16,32 +18,37 @@ export function ComposerSuggestionBar({
   typingParticipants = [],
   suggestions = [],
   onSelectSuggestion,
-  onAiReply,
-  aiReplyLoading = false,
+  loading = false,
+  refreshing = false,
+  onRefreshSuggestions,
+  sendingText = null,
+  sendDisabled = false,
   className = '',
 }: ComposerSuggestionBarProps) {
   const showTyping = typingParticipants.length > 0;
-  const showSuggestions = suggestions.length > 0;
-  const showAiReply = Boolean(onAiReply);
+  const showSuggestions = loading || suggestions.length > 0 || Boolean(onRefreshSuggestions);
 
-  if (!showTyping && !showSuggestions && !showAiReply) {
+  if (!showTyping && !showSuggestions) {
     return null;
   }
 
   return (
     <div
-      className={`flex min-h-9 items-center gap-3 px-6 pb-0.5 pt-1 ${className}`.trim()}
+      className={`flex min-h-9 flex-col gap-1.5 px-6 pb-0.5 pt-1 sm:flex-row sm:items-center sm:gap-3 ${className}`.trim()}
     >
       <div className="min-w-0 flex-1 overflow-hidden">
         {showTyping ? <ChatTypingIndicator participants={typingParticipants} className="py-0" /> : null}
       </div>
-      {showSuggestions || showAiReply ? (
+      {showSuggestions ? (
         <QuickReplySuggestions
-          layout="inline"
-          suggestions={showSuggestions ? suggestions : []}
+          suggestions={suggestions}
           onSelect={onSelectSuggestion}
-          onAiReply={onAiReply}
-          aiReplyLoading={aiReplyLoading}
+          loading={loading}
+          refreshing={refreshing}
+          onRefresh={onRefreshSuggestions}
+          sendingText={sendingText}
+          sendDisabled={sendDisabled}
+          className="w-full sm:max-w-[min(100%,560px)] sm:shrink-0 sm:justify-end"
         />
       ) : null}
     </div>

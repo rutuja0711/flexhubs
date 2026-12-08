@@ -201,7 +201,7 @@ export function ContactInfoPanel({
     setRelationshipLoading(false);
     if (result.ok) {
       syncPeerBlockFromRelationship(peerUserId, result.data);
-      setRelationshipBlocked(peerIsBlocked || result.data.blockedByMe === true);
+      setRelationshipBlocked(peerIsBlocked || result.data.blockedByMe || result.data.isBlocked);
     }
   }, [peerIsBlocked, peerUserId]);
 

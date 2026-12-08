@@ -21,6 +21,7 @@ import { MeetingRoomView } from '../call/MeetingRoomView';
 import { VideoCallView } from '../call/VideoCallView';
 import { VoiceCallView } from '../call/VoiceCallView';
 import { startIncomingCallRing, startOutgoingCallRing, stopCallRing } from '../call/callRingtone';
+import { unlockRoomAudioPlayback } from '../call/callRemoteAudioPlayback';
 import { ScreenSharePicker } from '../call/ScreenSharePicker';
 import { useCallDuration } from '../call/useCallDuration';
 import { focusCallWindow, setCallWindowPresentation } from '../callWindowApi';
@@ -138,6 +139,13 @@ export function CallOverlay({
     [onPanelLayoutChange, session.phase],
   );
 
+  const handleAccept = useCallback(() => {
+    if (room) {
+      void unlockRoomAudioPlayback(room);
+    }
+    onAccept();
+  }, [onAccept, room]);
+
   const callWindowActive =
     session.phase === 'incoming' ||
     session.phase === 'outgoing' ||
@@ -252,7 +260,7 @@ export function CallOverlay({
         <CallRingingView
           session={session}
           busy={busy}
-          onAccept={onAccept}
+          onAccept={handleAccept}
           onReject={onReject}
           onCancel={onCancel}
         />
@@ -275,7 +283,7 @@ export function CallOverlay({
         <CallRingingView
           session={session}
           busy={busy}
-          onAccept={onAccept}
+          onAccept={handleAccept}
           onReject={onReject}
           onCancel={onCancel}
         />

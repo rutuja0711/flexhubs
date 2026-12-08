@@ -5,9 +5,11 @@ type DtlsParameters = types.DtlsParameters;
 type Producer = types.Producer;
 type RtpCapabilities = types.RtpCapabilities;
 type Transport = types.Transport;
+import { API_BASE_URL } from '../../shared/api';
 import type { CallTokenResult } from '../../shared/calls';
+import { normalizeLiveKitUrlForDesktop } from '../../shared/calls';
 import { logCallDebug } from '../callDebug';
-import { buildCallAudioInputConstraint } from '../callInputDevice';
+import { acquireCallMicrophoneStream } from '../callInputDevice';
 import { ensureCallMediaPermissions } from '../callsApi';
 import { MediaSignalingClient } from './mediaSignalingClient';
 
@@ -374,13 +376,21 @@ export class MediasoupCallSession {
       throw new Error(permissionResult.error);
     }
 
+    const mediaUrl = normalizeLiveKitUrlForDesktop(
+      tokenResult.url,
+      API_BASE_URL,
+      typeof import.meta.env.VITE_LIVEKIT_URL === 'string'
+        ? import.meta.env.VITE_LIVEKIT_URL.trim()
+        : undefined,
+    );
+
     logCallDebug('[Calls] Connecting mediasoup', {
-      url: tokenResult.url,
+      url: mediaUrl,
       roomName: tokenResult.roomName,
       video,
     });
 
-    await this.client.connect(tokenResult.url);
+    await this.client.connect(mediaUrl);
 
     this.client.onEvent((event, data) => {
       void this.handleServerEvent(event, data);
@@ -423,10 +433,7 @@ export class MediasoupCallSession {
     this.sendTransport = await this.createTransport('send');
     this.recvTransport = await this.createTransport('recv');
 
-    const micStream = await navigator.mediaDevices.getUserMedia({
-      audio: buildCallAudioInputConstraint(),
-      video: false,
-    });
+    const micStream = await acquireCallMicrophoneStream();
 
     const micTrack = micStream.getAudioTracks()[0];
 

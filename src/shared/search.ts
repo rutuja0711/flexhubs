@@ -53,18 +53,35 @@ export type SearchPerson = {
   avatarUrl: string | null;
   initials: string;
   status: string | null;
+  role?: string;
+  organizationName?: string;
 };
 
 export type SearchChat = {
   id: string;
   title: string;
   subtitle: string;
+  description?: string;
+  membersCount?: number;
   kind: 'direct' | 'hub';
+};
+
+export type GlobalSearchMessageHit = {
+  messageId: string;
+  conversationId: string;
+  content: string;
+  senderName: string;
+  createdAt: string;
+  type: string;
+  fileName: string | null;
+  fileUrl: string | null;
+  conversationTitle: string;
 };
 
 export type GlobalSearchResult = {
   people: SearchPerson[];
   chats: SearchChat[];
+  messages: GlobalSearchMessageHit[];
 };
 
 export type MessageSearchHit = {
@@ -87,6 +104,8 @@ function normalizePerson(record: Record<string, unknown>, index: number): Search
     readString(record.username) ??
     'User';
 
+  const organizationRole = asRecord(record.organizationRole);
+
   return {
     id: readString(record.id) ?? readString(record.userId) ?? `user-${index}`,
     name,
@@ -94,6 +113,14 @@ function normalizePerson(record: Record<string, unknown>, index: number): Search
     avatarUrl: resolveAvatarUrl(record),
     initials: initialsFromName(name),
     status: readString(record.status) ?? readString(record.presence),
+    role:
+      readString(record.role) ??
+      readString(organizationRole?.name) ??
+      undefined,
+    organizationName:
+      readString(asRecord(record.organization)?.name) ??
+      readString(record.organizationName) ??
+      undefined,
   };
 }
 
@@ -105,18 +132,93 @@ function normalizeSearchChat(record: Record<string, unknown>, index: number): Se
     readString(record.displayName) ??
     'Chat';
 
+  const members = Array.isArray(record.members) ? record.members : [];
+  const lastMessage = asRecord(record.lastMessage);
+  const previewFromLast =
+    lastMessage != null
+      ? readString(lastMessage.content) ?? readString(lastMessage.text)
+      : null;
+
+  const isHub =
+    record.isChannel === true ||
+    record.isHub === true ||
+    type.includes('HUB') ||
+    type.includes('CHANNEL');
+
   return {
     id: readString(record.id) ?? readString(record.conversationId) ?? `chat-${index}`,
     title,
     subtitle: decoratePreviewText(
       readString(record.preview) ??
         readString(record.lastMessagePreview) ??
+        previewFromLast ??
         readString(record.subtitle) ??
+        readString(record.description) ??
         '',
     ),
-    kind:
-      type.includes('HUB') || type.includes('CHANNEL') || type.includes('GROUP') ? 'hub' : 'direct',
+    description: readString(record.description) ?? undefined,
+    membersCount: members.length > 0 ? members.length : undefined,
+    kind: isHub ? 'hub' : 'direct',
   };
+}
+
+function normalizeGlobalSearchMessage(
+  record: Record<string, unknown>,
+  index: number,
+  conversationTitleById: Map<string, string>,
+): GlobalSearchMessageHit {
+  const sender = asRecord(record.sender) ?? asRecord(record.user);
+  const conversationId =
+    readString(record.conversationId) ??
+    readString(asRecord(record.conversation)?.id) ??
+    '';
+
+  const content =
+    readString(record.content) ??
+    readString(record.text) ??
+    readString(record.body) ??
+    '';
+
+  return {
+    messageId: readString(record.id) ?? readString(record.messageId) ?? `hit-${index}`,
+    conversationId,
+    content,
+    senderName:
+      readString(record.senderName) ??
+      readString(sender?.username) ??
+      readString(sender?.name) ??
+      readString(sender?.displayName) ??
+      'Unknown',
+    createdAt: readString(record.createdAt) ?? readString(record.timestamp) ?? '',
+    type: readString(record.type) ?? 'TEXT',
+    fileName: readString(record.fileName),
+    fileUrl: readString(record.fileUrl),
+    conversationTitle:
+      conversationTitleById.get(conversationId) ??
+      readString(asRecord(record.conversation)?.name) ??
+      'Chat',
+  };
+}
+
+export function isGlobalSearchFileHit(message: GlobalSearchMessageHit): boolean {
+  const type = message.type.toUpperCase();
+  if (type === 'FILE' || type === 'DOCUMENT' || type === 'IMAGE' || type === 'GIF' || type === 'VOICE') {
+    return true;
+  }
+  return Boolean(message.fileName?.trim() || message.fileUrl?.trim());
+}
+
+export function messageSearchPreview(message: GlobalSearchMessageHit): string {
+  if (message.content.trim() && message.type.toUpperCase() === 'TEXT') {
+    return message.content.trim();
+  }
+  if (message.fileName?.trim()) {
+    return message.fileName.trim();
+  }
+  if (message.content.trim()) {
+    return message.content.trim();
+  }
+  return message.type;
 }
 
 export function normalizeGlobalSearch(payload: unknown): GlobalSearchResult {
@@ -130,15 +232,29 @@ export function normalizeGlobalSearch(payload: unknown): GlobalSearchResult {
     ? extractArray(payload, ['chats', 'conversations', 'channels'])
     : extractArray(record?.conversations, ['items', 'data']);
 
+  const normalizedChats = chats
+    .map(asRecord)
+    .filter((item): item is Record<string, unknown> => item !== null)
+    .map(normalizeSearchChat);
+
+  const conversationTitleById = new Map(
+    normalizedChats.map((chat) => [chat.id, chat.title] as const),
+  );
+
+  const messages = extractArray(payload, ['messages']).length
+    ? extractArray(payload, ['messages'])
+    : extractArray(record?.messages, ['items', 'data']);
+
   return {
     people: people
       .map(asRecord)
       .filter((item): item is Record<string, unknown> => item !== null)
       .map(normalizePerson),
-    chats: chats
+    chats: normalizedChats,
+    messages: messages
       .map(asRecord)
       .filter((item): item is Record<string, unknown> => item !== null)
-      .map(normalizeSearchChat),
+      .map((item, index) => normalizeGlobalSearchMessage(item, index, conversationTitleById)),
   };
 }
 

@@ -58,7 +58,7 @@ export function GlobalSearchResults({
         </section>
       ) : null}
 
-      {results.people.length === 0 && results.chats.length === 0 ? (
+      {results.people.length === 0 && results.chats.length === 0 && (results.messages?.length ?? 0) === 0 ? (
         <p className="px-4 py-8 text-center text-xs text-app-muted" role="status">
           No people or chats found.
         </p>

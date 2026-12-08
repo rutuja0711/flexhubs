@@ -12,10 +12,12 @@ import { AttachmentFileIcon } from './AttachmentFileIcon';
 import { formatFileSize } from './FileAttachmentCard';
 import { openMediaPreview } from './MediaPreviewHost';
 import { ChatAttachmentPreviewPanel } from './ChatAttachmentPreviewPanel';
+import { ChatImageGallery } from './ChatImageGallery';
 import {
   pendingAttachmentTypeLabel,
   type PendingAttachment,
 } from './pendingAttachments';
+import { extractClipboardImageFiles } from './clipboardImage';
 
 type OverlayBounds = {
   top: number;
@@ -322,6 +324,11 @@ export function AttachmentComposerOverlay({
     }
   };
   const selected = attachments[selectedIndex] ?? attachments[0] ?? null;
+  const imageOnlyAttachments = attachments.every((item) => item.isImage);
+  const composerGalleryUrls = imageOnlyAttachments
+    ? attachments.map((item) => item.previewUrl).filter(Boolean)
+    : [];
+  const showComposerCollage = composerGalleryUrls.length >= 2;
 
   useEffect(() => {
     if (!open) {
@@ -352,12 +359,10 @@ export function AttachmentComposerOverlay({
       if (!captionRef.current) {
         return;
       }
-      const fromItems = Array.from(event.clipboardData?.items ?? [])
-        .filter((item) => item.kind === 'file')
-        .map((item) => item.getAsFile())
-        .filter((file): file is File => file !== null);
-      const fromFiles = Array.from(event.clipboardData?.files ?? []);
-      const files = fromItems.length > 0 ? fromItems : fromFiles;
+      if (!event.clipboardData) {
+        return;
+      }
+      const files = extractClipboardImageFiles(event.clipboardData);
       if (!files.length) {
         return;
       }
@@ -408,11 +413,15 @@ export function AttachmentComposerOverlay({
       </div>
 
       <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden px-4 py-6">
-        <MainPreview attachment={selected} />
+        {showComposerCollage ? (
+          <ChatImageGallery images={composerGalleryUrls} isSending={isSending} />
+        ) : (
+          <MainPreview attachment={selected} />
+        )}
       </div>
 
       <div className="shrink-0 border-t border-app-border/80 bg-app-surface/95 px-4 pb-4 pt-3 backdrop-blur-md">
-        <div className="mb-3 flex items-center gap-2 overflow-x-auto pb-1">
+        <div className="mb-3 flex w-full min-w-0 items-center gap-2 overflow-x-auto pb-1 scrollbar-thin">
           {attachments.map((attachment, index) => (
             <AttachmentThumbnail
               key={attachment.id}

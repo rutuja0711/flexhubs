@@ -192,6 +192,7 @@ import {
   fetchScheduledMessages,
   generateMessageText,
   generateAiReply,
+  suggestReplies,
   parseFlexCommand,
   respondToCalendarEvent,
   subscribePushNotifications,
@@ -468,6 +469,8 @@ const createWindow = (): void => {
       nodeIntegration: false,
       backgroundThrottling: false,
       spellcheck: false,
+      // Remote WebRTC/LiveKit audio elements need to play without a second click.
+      autoplayPolicy: 'no-user-gesture-required',
     },
   });
 
@@ -482,6 +485,37 @@ const createWindow = (): void => {
   setCallSignalingWindowProvider(() => mainWindow);
   setUpdaterMainWindow(mainWindow);
   setBadgeHostWindow(mainWindow);
+
+  mainWindow.webContents.on('context-menu', (_event, params) => {
+    const template: MenuItemConstructorOptions[] = [];
+
+    if (params.misspelledWord) {
+      for (const suggestion of params.dictionarySuggestions.slice(0, 5)) {
+        template.push({
+          label: suggestion,
+          click: () => mainWindow?.webContents.replaceMisspelling(suggestion),
+        });
+      }
+      template.push({ type: 'separator' });
+    }
+
+    if (params.isEditable) {
+      template.push(
+        { role: 'cut', enabled: params.editFlags.canCut },
+        { role: 'copy', enabled: params.editFlags.canCopy },
+        { role: 'paste', enabled: params.editFlags.canPaste },
+        { role: 'selectAll', enabled: params.editFlags.canSelectAll },
+      );
+    } else if (params.selectionText.trim()) {
+      template.push({ role: 'copy', enabled: params.editFlags.canCopy });
+    }
+
+    if (template.length === 0) {
+      return;
+    }
+
+    Menu.buildFromTemplate(template).popup({ window: mainWindow ?? undefined });
+  });
 
   mainWindow.webContents.on('render-process-gone', (_event, details) => {
     console.error('[FlexHubs] Main window render process gone:', details);

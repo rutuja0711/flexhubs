@@ -30,6 +30,7 @@ function readStatusMessageFromRecord(record: Record<string, unknown>): string {
     'message',
     'status_message',
     'custom_status',
+    'bio',
   ] as const) {
     const value = readString(record[key]);
 
@@ -85,7 +86,7 @@ export function readUserStatusMessageUpdate(source: unknown): string | undefined
   ].filter((entry): entry is Record<string, unknown> => entry !== null);
 
   for (const entry of candidates) {
-    for (const key of ['statusMessage', 'customStatus', 'message'] as const) {
+    for (const key of ['statusMessage', 'customStatus', 'message', 'bio'] as const) {
       if (!(key in entry) || typeof entry[key] !== 'string') {
         continue;
       }

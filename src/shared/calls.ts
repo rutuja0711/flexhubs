@@ -627,7 +627,16 @@ export function normalizeCallTokenResult(payload: unknown, requestedVideo: boole
 }
 
 /** Align token URL with production API host when the server returns localhost/ws (common for native clients). */
-export function normalizeLiveKitUrlForDesktop(url: string, apiBaseUrl: string): string {
+export function normalizeLiveKitUrlForDesktop(
+  url: string,
+  apiBaseUrl: string,
+  envOverride?: string,
+): string {
+  const fromEnv = envOverride?.trim();
+  if (fromEnv) {
+    return fromEnv.replace(/^ws:/i, 'wss:');
+  }
+
   const trimmed = url.trim();
 
   if (!trimmed) {
@@ -638,23 +647,31 @@ export function normalizeLiveKitUrlForDesktop(url: string, apiBaseUrl: string): 
     return trimmed;
   }
 
-  const looksLocal = /^ws:\/\//i.test(trimmed) || /localhost|127\.0\.0\.1/i.test(trimmed);
+  let resolved = trimmed.replace(/^ws:/i, 'wss:');
 
-  if (!looksLocal) {
-    return /^ws:\/\//i.test(trimmed) ? trimmed.replace(/^ws:/i, 'wss:') : trimmed;
-  }
+  const looksLocal =
+    /^ws:\/\//i.test(trimmed) ||
+    /localhost|127\.0\.0\.1/i.test(trimmed) ||
+    /^wss?:\/\/(?:localhost|127\.0\.0\.1)(?::|\/|$)/i.test(trimmed);
+  const directMediaPort = /:(?:7880|7881)(?:\/|$)/.test(trimmed);
 
-  try {
-    const { host } = new URL(apiBaseUrl);
-
-    if (host) {
-      return `wss://${host}`;
+  if (looksLocal || directMediaPort) {
+    try {
+      const api = new URL(apiBaseUrl);
+      if (api.host) {
+        const proto = api.protocol === 'https:' ? 'wss' : 'ws';
+        return `${proto}://${api.host}`;
+      }
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
   }
 
-  return trimmed.replace(/^ws:/i, 'wss:');
+  if (!looksLocal && !directMediaPort) {
+    return resolved;
+  }
+
+  return resolved;
 }
 
 export function buildLiveKitRtcConfig(
@@ -662,25 +679,17 @@ export function buildLiveKitRtcConfig(
 ): RTCConfiguration | undefined {
   const iceServers = tokenResult.iceServers;
 
-  if (!iceServers?.length && !tokenResult.turnRelayRequired) {
+  if (!iceServers?.length) {
     return undefined;
   }
 
-  const config: RTCConfiguration = {};
-
-  if (iceServers?.length) {
-    config.iceServers = iceServers.map((server) => ({
+  return {
+    iceServers: iceServers.map((server) => ({
       urls: server.urls,
       username: server.username,
       credential: server.credential,
-    }));
-  }
-
-  if (tokenResult.turnRelayRequired) {
-    config.iceTransportPolicy = 'relay';
-  }
-
-  return config;
+    })),
+  };
 }
 
 export function parseCallLogContent(content: string): FlexhubCallLog | null {

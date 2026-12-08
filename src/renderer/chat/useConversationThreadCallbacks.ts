@@ -12,6 +12,7 @@ export type ConversationThreadActions = {
     threadRootId?: string,
   ) => void;
   handleSendFile: (file: File, caption?: string, replyToId?: string, threadRootId?: string) => void;
+  handleSendFiles: (files: File[], caption?: string, replyToId?: string, threadRootId?: string) => void;
   handleSendVoice: (file: File, caption?: string, replyToId?: string, threadRootId?: string) => void;
   handleAddReaction: (messageId: string, emoji: string, options?: { remove?: boolean }) => void;
   handleEditMessage: (
@@ -100,6 +101,13 @@ export function useConversationThreadCallbacks(
   const onSendFile = useCallback(
     (file: File, caption?: string, replyToId?: string, threadRootId?: string) => {
       void actionsRef.current.handleSendFile(file, caption, replyToId, threadRootId);
+    },
+    [actionsRef],
+  );
+
+  const onSendFiles = useCallback(
+    (files: File[], caption?: string, replyToId?: string, threadRootId?: string) => {
+      void actionsRef.current.handleSendFiles(files, caption, replyToId, threadRootId);
     },
     [actionsRef],
   );
@@ -354,6 +362,7 @@ export function useConversationThreadCallbacks(
     onRetryMessage,
     onSendMedia,
     onSendFile,
+    onSendFiles,
     onSendVoice,
     onAddReaction,
     onEditMessage,

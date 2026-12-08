@@ -438,6 +438,10 @@ declare global {
         token: string,
         messageContent: string,
       ) => Promise<ApiResult<import('../shared/extras').AiTextResult>>;
+      suggestReplies: (
+        token: string,
+        payloadJson: string,
+      ) => Promise<ApiResult<import('../shared/extras').ReplySuggestionsResult>>;
       parseFlexCommand: (
         token: string,
         input: string,

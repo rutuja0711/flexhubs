@@ -1,12 +1,14 @@
-import type { ApiResult } from '../shared/api';
-import type {
-  AiTextResult,
-  CalendarEventItem,
-  CalendarMentionableUser,
-  CreateCalendarEventInput,
-  UpdateCalendarEventInput,
-  PushVapidKeyResult,
-  ScheduledMessageItem,
+import { API_BASE_URL, type ApiResult } from '../shared/api';
+import {
+  normalizeReplySuggestionsResult,
+  type AiTextResult,
+  type CalendarEventItem,
+  type CalendarMentionableUser,
+  type CreateCalendarEventInput,
+  type UpdateCalendarEventInput,
+  type PushVapidKeyResult,
+  type ReplySuggestionsResult,
+  type ScheduledMessageItem,
 } from '../shared/extras';
 import type { SavedMessageItem } from '../shared/features';
 import { getStoredToken } from './authApi';
@@ -124,6 +126,49 @@ export async function generateAiReply(messageContent: string): Promise<ApiResult
   }
 
   return withToken((token) => window.electronAPI.generateAiReply(token, messageContent));
+}
+
+export async function suggestReplies(payload: {
+  messageContent: string;
+  senderName?: string;
+  context?: string;
+}): Promise<ApiResult<ReplySuggestionsResult>> {
+  if (window.electronAPI?.suggestReplies) {
+    return withToken((token) =>
+      window.electronAPI.suggestReplies(token, JSON.stringify(payload)),
+    );
+  }
+
+  return withToken(async (token) => {
+    try {
+      const response = await fetch(`${API_BASE_URL}/ai/suggest-replies`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      });
+
+      const data: unknown = await response.json().catch(() => ({}));
+
+      if (!response.ok) {
+        const record = data as { error?: string; message?: string };
+        return {
+          ok: false,
+          error: record.error ?? record.message ?? 'Request failed. Please try again.',
+          status: response.status,
+        };
+      }
+
+      return { ok: true, data: normalizeReplySuggestionsResult(data) };
+    } catch {
+      return {
+        ok: false,
+        error: 'Unable to reach the server. Check your connection and try again.',
+      };
+    }
+  });
 }
 
 export async function parseFlexCommand(

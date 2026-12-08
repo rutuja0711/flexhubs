@@ -354,7 +354,10 @@ async function openDesktopNotification(
     }
 
     try {
-      const result = await window.electronAPI.showDesktopNotification(data);
+      const ipcPayload = JSON.parse(
+        JSON.stringify(data),
+      ) as typeof data;
+      const result = await window.electronAPI.showDesktopNotification(ipcPayload);
 
       if (!result.ok) {
         pendingClicks.delete(tag);

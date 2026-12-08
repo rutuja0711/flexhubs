@@ -82,7 +82,12 @@ export function normalizeContactUser(payload: unknown): ContactUserProfile | nul
     designation: readUserDesignation(user),
     organizationName: readUserOrganizationName(user) ?? profile.organizationName ?? null,
     coverBannerUrl: resolveProfileBannerUrl(user),
-    tagline: readString(user.tagline) ?? readString(user.statusMessage) ?? profile.statusMessage ?? null,
+    tagline:
+      readString(user.tagline) ??
+      readString(user.statusMessage) ??
+      readString(user.bio) ??
+      profile.statusMessage ??
+      null,
     createdAt: readString(user.createdAt) ?? readString(user.joinedAt) ?? null,
   };
 }

@@ -13,14 +13,37 @@ type ConversationSharedFilesProps = {
   onViewAll?: (tab: SharedFilesTab) => void;
 };
 
+function isGifSharedFile(item: FileItem): boolean {
+  const mimeType = item.mimeType?.toLowerCase() ?? '';
+  const name = item.name.toLowerCase();
+  const url = (item.url ?? '').toLowerCase();
+
+  if (mimeType === 'image/gif') {
+    return true;
+  }
+
+  if (/\.gif(\?|#|$)/i.test(name) || /\.gif(\?|#|$)/i.test(url)) {
+    return true;
+  }
+
+  if (url.includes('giphy.com') || url.includes('tenor.com') || url.includes('klipy.com')) {
+    return true;
+  }
+
+  return item.filter?.toLowerCase() === 'gif';
+}
+
 function isImageFile(item: FileItem): boolean {
+  if (isGifSharedFile(item)) {
+    return false;
+  }
+
   const mimeType = item.mimeType?.toLowerCase() ?? '';
   const name = item.name.toLowerCase();
 
   return (
     mimeType.startsWith('image/') ||
-    mimeType === 'image/gif' ||
-    /\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(name)
+    /\.(png|jpe?g|webp|bmp|svg|heic|avif)$/i.test(name)
   );
 }
 
@@ -70,9 +93,12 @@ export function ConversationSharedFiles({
       return;
     }
 
+    const items =
+      tab === 'media' ? result.data.filter((item) => !isGifSharedFile(item)) : result.data;
+
     setItemsByTab((current) => ({
       ...current,
-      [tab]: result.data,
+      [tab]: items,
     }));
   }, [conversationId]);
 

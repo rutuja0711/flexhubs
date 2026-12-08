@@ -153,6 +153,7 @@ import {
 import { clearProfileCache, readPeerProfile, writePeerProfile } from './profileCache';
 import { useConfirm } from './ui/ConfirmDialog';
 import { useToast } from './ui/Toast';
+import { normalizeContactUser } from '../shared/contact';
 import type { ConversationItem, DirectChatMetadata, PresenceStatus } from '../shared/chat';
 import {
   mergePresenceItemsForRequestedUsers,
@@ -170,7 +171,7 @@ import type {
 } from '../shared/messages';
 import type { GifPickerItem } from '../shared/gifs';
 import type { ConversationBootstrap } from '../shared/messages';
-import { applyMessageDeletionToList, applyMessageReadReceipts, applyOptimisticPollVote, applyReactionPatch, applyRecentMessageEdits, buildScheduleMessageBody, clearThreadReplyRegistry, compareMessagesChronologically, enrichMessageReplies, extractPeerLastReadMessageIds, filterMainChatMessages, findHubInviteForNotification, formatMessagePreview, isAlreadyDeletedForEveryoneError, isDeletedMessage, isPendingHubInviteNotification, markMessageDeletedForEveryone, mergeMessageListsChronologically, mergeMessageUpdates, mergeServerMessagesWithLocal, messageReactionMatchesUser, notificationMatchesHubInviteTarget, pollOptionIdLooksUnresolved, registerThreadReplyMessage, resolveMessageReadBy, resolveNotificationAction, resolveNotificationConversationId, resolveThreadRootId, userHasMessageReaction, type RecentMessageEdit } from '../shared/messages';
+import { applyMessageDeletionToList, applyMessageReadReceipts, applyOptimisticPollVote, applyReactionPatch, applyRealtimePeerMessageRead, applyRecentMessageEdits, buildScheduleMessageBody, clearThreadReplyRegistry, compareMessagesChronologically, enrichMessageReplies, extractPeerLastReadMessageIds, farthestMessageIdInTimeline, filterMainChatMessages, findHubInviteForNotification, formatMessagePreview, isAlreadyDeletedForEveryoneError, isDeletedMessage, isPendingHubInviteNotification, markMessageDeletedForEveryone, mergeMessageListsChronologically, mergeMessageUpdates, mergeServerMessagesWithLocal, messageReactionMatchesUser, notificationMatchesHubInviteTarget, patchConversationDetailsForPeerRead, pollOptionIdLooksUnresolved, registerThreadReplyMessage, resolveMessageReadBy, resolveNotificationAction, resolveNotificationConversationId, resolveThreadRootId, userHasMessageReaction, type RecentMessageEdit } from '../shared/messages';
 import type { AiTextResult } from '../shared/extras';
 import { hoursToSnoozePreset, inferFlexIntent } from '../shared/extras';
 import type { ProfileSettings } from '../shared/profile';
@@ -225,6 +226,9 @@ import {
   isTypingChannelEvent,
   isTypingEvent,
   isUnreadUpdateEvent,
+  isMessageReadEvent,
+  extractMessageReadPayload,
+  extractMessageReadSyncPayload,
   parseRealtimeEvent,
   type RealtimeConnectionStatus,
 } from '../shared/realtime';
@@ -248,6 +252,7 @@ import { MediaPreviewHost, openMediaPreview } from './chat/MediaPreviewHost';
 import type { CallPanelLayout } from './call/CallFloatingPanel';
 import { subscribeCallWindowPresentation } from './callWindowApi';
 import { FlexAiPanel } from './chat/FlexAiPanel';
+import { UniversalSearchPanel } from './chat/UniversalSearchPanel';
 import {
   broadcastTypingIndicator,
   setTypingSignalingHandler,
@@ -318,6 +323,11 @@ import {
   useConversationThreadCallbacks,
   type ConversationThreadActions,
 } from './chat/useConversationThreadCallbacks';
+import { dedupeConversationBootstrap } from './conversationBootstrapInflight';
+import {
+  createPhotoAlbumId,
+  registerMessagePhotoAlbum,
+} from '../shared/photoAlbumRegistry';
 import {
   appendMessage,
   applyMainChatFilterIfChanged,
@@ -409,6 +419,7 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
   const blockedUserIdsRef = useRef(blockedUserIds);
   const [isSending, setIsSending] = useState(false);
   const [flexAiOpen, setFlexAiOpen] = useState(false);
+  const [universalSearchOpen, setUniversalSearchOpen] = useState(false);
   const [callPanelLayout, setCallPanelLayout] = useState<CallPanelLayout>('floating');
   const [hasMoreOlderMessages, setHasMoreOlderMessages] = useState(false);
   const [loadingOlderMessages, setLoadingOlderMessages] = useState(false);
@@ -1122,7 +1133,11 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
     (peerUserId: string, conversationId: string, fallbackName?: string) => {
       const selfName = getUserDisplayName(userRef.current);
 
-      const applyProfile = (displayName: string, avatarUrl?: string | null) => {
+      const applyProfile = (
+        displayName: string,
+        avatarUrl?: string | null,
+        peerStatusMessage?: string | null,
+      ) => {
         const trimmedName = sanitizeDirectDisplayName(displayName, selfName, fallbackName);
 
         if (isBrokenDirectTitle(trimmedName, selfName)) {
@@ -1140,6 +1155,7 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
                     trimmedName,
                     selfName,
                     avatarUrl ?? conversation.avatarUrl,
+                    peerStatusMessage ?? conversation.peerStatusMessage,
                   )
                 : conversation,
             ),
@@ -1163,7 +1179,13 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
         }
 
         const profile = normalizeUserProfile(result.data);
+        const contact = normalizeContactUser(result.data);
         const displayName = profile.name.trim() || profile.username.trim();
+        const statusLine =
+          contact?.tagline?.trim() ||
+          profile.statusMessage?.trim() ||
+          contact?.bio?.trim() ||
+          null;
 
         if (!displayName || isBrokenDirectTitle(displayName, selfName)) {
           return;
@@ -1176,7 +1198,7 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
           avatarUrl: profile.avatarUrl,
         });
 
-        applyProfile(displayName, profile.avatarUrl);
+        applyProfile(displayName, profile.avatarUrl, statusLine);
       });
     },
     [applyConversationSidebarPatch, rememberDirectChatMetadata],
@@ -1249,7 +1271,13 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
       conversation,
       userIdRef.current,
     );
-    const cachedMain = filterMainChatMessages(sanitized);
+    const cachedMain = filterMainChatMessages(
+      commitMessages(
+        sanitized,
+        userIdRef.current,
+        (conversation as Record<string, unknown> | null) ?? null,
+      ),
+    );
 
     if (sanitized.length !== cached.messages.length) {
       writeThreadCacheEntry(threadCacheRef.current, conversationId, {
@@ -2597,6 +2625,49 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
               perfIncrement('chat:refreshPresence:stateChanged:teammates');
               return next;
             });
+
+            setConversations((current) => {
+              let changed = false;
+
+              const next = current.map((conversation) => {
+                if (conversation.kind !== 'direct' || !conversation.peerUserId) {
+                  return conversation;
+                }
+
+                const peerKey = normalizePresenceUserId(conversation.peerUserId);
+                const nextStatus = merged.get(peerKey);
+                const nextMessage = statusMessageByUserId.get(peerKey);
+                const hasStatus = nextStatus !== undefined;
+                const hasMessage = nextMessage !== undefined;
+
+                if (!hasStatus && !hasMessage) {
+                  return conversation;
+                }
+
+                const statusChanged = hasStatus && conversation.status !== nextStatus;
+                const messageChanged =
+                  hasMessage && (conversation.peerStatusMessage ?? '') !== (nextMessage ?? '');
+
+                if (!statusChanged && !messageChanged) {
+                  return conversation;
+                }
+
+                changed = true;
+                return {
+                  ...conversation,
+                  ...(hasStatus ? { status: nextStatus } : {}),
+                  ...(hasMessage ? { peerStatusMessage: nextMessage?.trim() || null } : {}),
+                };
+              });
+
+              if (!changed) {
+                perfIncrement('chat:refreshPresence:stateSkipped:conversations');
+                return current;
+              }
+
+              perfIncrement('chat:refreshPresence:stateChanged:conversations');
+              return applyDraftPreviews(next);
+            });
           });
         } finally {
           perfPresenceRefreshExit();
@@ -2841,7 +2912,7 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
       const cached = getThreadCacheEntry(threadCacheRef.current, conversationId);
       const hasCache = Boolean(cached);
 
-      if (conversationId === selectedIdRef.current) {
+      if (conversationId === selectedIdRef.current && !hasCache) {
         setThreadJumpSyncing(true);
       }
 
@@ -2852,11 +2923,15 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
         setThreadLoading(true);
         setActiveHubDetails(null);
         setPinnedMessageIds([]);
+      } else if (conversationId === selectedIdRef.current) {
+        setThreadJumpSyncing(false);
       }
 
       try {
         const [bootstrapResult, draftResult] = await Promise.all([
-          loadConversationBootstrap(conversationId),
+          dedupeConversationBootstrap(conversationId, () =>
+            loadConversationBootstrap(conversationId),
+          ),
           loadMessageDraft(conversationId),
         ]);
 
@@ -2902,11 +2977,15 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
           ...localBaseline,
           ...pendingForConversation,
         ]);
-        const nextMessages = applyRecentMessageEdits(
-          applyDeletionTombstones(
-            mergeLocalPendingMessages(mergedWithLocal, pendingForConversation),
+        const nextMessages = commitMessages(
+          applyRecentMessageEdits(
+            applyDeletionTombstones(
+              mergeLocalPendingMessages(mergedWithLocal, pendingForConversation),
+            ),
+            recentMessageEditsRef.current,
           ),
-          recentMessageEditsRef.current,
+          getUserId(user),
+          bootstrapResult.data.conversation,
         );
         const conversationUnread =
           conversationsRef.current.find((item) => item.id === conversationId)?.unreadCount ?? 0;
@@ -3056,7 +3135,15 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
           void refreshPresence(memberIds);
         }
 
-        syncConversationReadState(conversationId);
+        if (
+          isActivelyViewingConversation(
+            conversationId,
+            mainViewRef.current,
+            selectedIdRef.current,
+          )
+        ) {
+          syncConversationReadState(conversationId);
+        }
       } finally {
         if (conversationId === selectedIdRef.current) {
           setThreadLoading(false);
@@ -3120,7 +3207,9 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
 
   const refreshActiveThreadSilently = useCallback(
     async (conversationId: string) => {
-      const result = await loadConversationBootstrap(conversationId);
+      const result = await dedupeConversationBootstrap(conversationId, () =>
+        loadConversationBootstrap(conversationId),
+      );
 
       if (!result.ok || conversationId !== selectedIdRef.current) {
         return;
@@ -3133,14 +3222,18 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
       );
       const mergeBaseline =
         messagesConversationIdRef.current === conversationId ? messagesRef.current : [];
-      const nextMessages = applyRecentMessageEdits(
-        applyDeletionTombstones(
-          mergeLocalPendingMessages(
-            mergeServerMessagesWithLocal(serverMessages, mergeBaseline),
-            mergeBaseline,
+      const nextMessages = commitMessages(
+        applyRecentMessageEdits(
+          applyDeletionTombstones(
+            mergeLocalPendingMessages(
+              mergeServerMessagesWithLocal(serverMessages, mergeBaseline),
+              mergeBaseline,
+            ),
           ),
+          recentMessageEditsRef.current,
         ),
-        recentMessageEditsRef.current,
+        getUserId(user),
+        result.data.conversation,
       );
 
       setMessages((current) => {
@@ -4372,6 +4465,83 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
         return;
       }
 
+      if (isMessageReadEvent(type)) {
+        const syncPayload = extractMessageReadSyncPayload(event.payload);
+
+        if (
+          syncPayload &&
+          userId &&
+          normalizePresenceUserId(syncPayload.userId) === normalizePresenceUserId(userId)
+        ) {
+          clearConversationUnread(syncPayload.conversationId);
+          setConversations((current) =>
+            current.map((conversation) =>
+              conversation.id === syncPayload.conversationId
+                ? { ...conversation, unreadCount: 0 }
+                : conversation,
+            ),
+          );
+          void refreshUnreadCount();
+          if (syncPayload.messageIds.length === 0) {
+            return;
+          }
+        }
+
+        const readPayload =
+          syncPayload && syncPayload.messageIds.length > 0
+            ? syncPayload
+            : extractMessageReadPayload(event.payload);
+
+        if (
+          readPayload &&
+          normalizePresenceUserId(readPayload.userId) !== normalizePresenceUserId(userId)
+        ) {
+          const resolvedConversationId =
+            conversationId && conversationId === readPayload.conversationId
+              ? conversationId
+              : readPayload.conversationId;
+
+          const applyPeerRead = (current: MessageItem[]) =>
+            applyRealtimePeerMessageRead(current, readPayload, userId);
+
+          const patchReadState = (current: MessageItem[]) => applyPeerRead(current);
+
+          if (resolvedConversationId === activeConversationId) {
+            const baseline = messagesRef.current;
+            const next = patchReadState(baseline);
+            if (next !== baseline) {
+              messagesRef.current = next;
+              setMessages(next);
+            }
+
+            const farthestId =
+              farthestMessageIdInTimeline(next, readPayload.messageIds) ??
+              readPayload.messageIds[readPayload.messageIds.length - 1] ??
+              null;
+
+            if (farthestId) {
+              setActiveHubDetails((details) =>
+                patchConversationDetailsForPeerRead(
+                  details,
+                  readPayload.userId,
+                  farthestId,
+                  next,
+                  userId,
+                ),
+              );
+            }
+          }
+
+          patchThreadCacheMessages(
+            threadCacheRef.current,
+            resolvedConversationId,
+            patchReadState,
+          );
+        }
+
+        return;
+      }
+
       if (isUnreadUpdateEvent(type)) {
         scheduleConversationsRefresh();
         void syncNotifications();
@@ -4386,6 +4556,7 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
         scheduleConversationsRefresh();
         dispatchOrganizationInvitesRefresh();
         void syncNotifications();
+        void refreshUnreadCount();
         return;
       }
 
@@ -5206,6 +5377,10 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
     const shouldUseCache = !options?.forceReload;
     const hasCachedThread = shouldUseCache && hydrateThreadFromCache(conversationId);
 
+    if (hasCachedThread) {
+      setThreadJumpSyncing(false);
+    }
+
     if (!hasCachedThread) {
       setThreadLoading(true);
       messagesRef.current = [];
@@ -5251,7 +5426,11 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
       setFocusMessageId(null);
     }
 
-    syncConversationReadState(conversationId);
+    if (
+      isActivelyViewingConversation(conversationId, 'chat', conversationId)
+    ) {
+      syncConversationReadState(conversationId);
+    }
 
     const conversation = conversationsRef.current.find((item) => item.id === conversationId);
 
@@ -5281,6 +5460,8 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
       allowSuperAdminAutoLandingRef.current = false;
     }
 
+    setUniversalSearchOpen(false);
+
     startTransition(() => {
       setMainView(view);
     });
@@ -5291,17 +5472,8 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
     mainView,
     onNavigate: handleNavigate,
     onOpenQuickSwitcher: () => {
-      if (mainView !== 'chat') {
-        handleNavigate('chat');
-      }
-
-      window.requestAnimationFrame(() => {
-        const input = document.getElementById('chat-quick-search');
-        if (input instanceof HTMLInputElement) {
-          input.focus();
-          input.select();
-        }
-      });
+      setMainView('chat');
+      setUniversalSearchOpen(true);
     },
     onSearchInConversation: () => {
       openConversationSearchRef.current();
@@ -5312,6 +5484,7 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
   const handleGoToChatHome = useCallback(() => {
     allowSuperAdminAutoLandingRef.current = false;
     setFlexAiOpen(false);
+    setUniversalSearchOpen(false);
     setNewConversationOpen(false);
     setFocusMessageId(null);
     setSelectedId(null);
@@ -6284,6 +6457,7 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
     caption?: string,
     replyToId?: string,
     threadRootId?: string,
+    photoAlbumId?: string,
   ) => {
     if (!selectedId) {
       return;
@@ -6324,6 +6498,7 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
       ],
       deletedForEveryone: false,
       poll: null,
+      ...(photoAlbumId ? { photoAlbumId } : {}),
     };
 
     setDraftError('');
@@ -6502,8 +6677,40 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
       return;
     }
 
-    setMessages((current) => replaceLocalMessage(current, localId, result.data, userId));
-    touchConversationWithMessage(conversationId, withDeliveredStatus(result.data), false);
+    const serverMessage =
+      photoAlbumId != null
+        ? ({ ...result.data, photoAlbumId } satisfies MessageItem)
+        : result.data;
+
+    if (photoAlbumId) {
+      registerMessagePhotoAlbum(result.data.id, photoAlbumId);
+    }
+
+    setMessages((current) => replaceLocalMessage(current, localId, serverMessage, userId));
+    touchConversationWithMessage(conversationId, withDeliveredStatus(serverMessage), false);
+  };
+
+  const handleSendFiles = async (
+    files: File[],
+    caption?: string,
+    replyToId?: string,
+    threadRootId?: string,
+  ) => {
+    if (files.length === 0) {
+      return;
+    }
+
+    const photoAlbumId = files.length > 1 ? createPhotoAlbumId() : undefined;
+
+    for (let index = 0; index < files.length; index += 1) {
+      await handleSendFile(
+        files[index],
+        index === 0 ? caption : undefined,
+        replyToId,
+        threadRootId,
+        photoAlbumId,
+      );
+    }
   };
 
   const handleSendVoice = async (
@@ -7771,6 +7978,7 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
     handleRetryMessage: () => undefined,
     handleSendMedia: () => undefined,
     handleSendFile: () => undefined,
+    handleSendFiles: () => undefined,
     handleSendVoice: () => undefined,
     handleAddReaction: () => undefined,
     handleEditMessage: () => Promise.resolve(false),
@@ -7828,6 +8036,9 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
     },
     handleSendFile: (file, caption, replyToId, threadRootId) => {
       void handleSendFile(file, caption, replyToId, threadRootId);
+    },
+    handleSendFiles: (files, caption, replyToId, threadRootId) => {
+      void handleSendFiles(files, caption, replyToId, threadRootId);
     },
     handleSendVoice: (file, caption, replyToId, threadRootId) => {
       void handleSendVoice(file, caption, replyToId, threadRootId);
@@ -7936,6 +8147,30 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
   };
 
   const renderMainPanel = () => {
+    if (universalSearchOpen) {
+      return (
+        <UniversalSearchPanel
+          onClose={() => setUniversalSearchOpen(false)}
+          onSelectPerson={(person) => {
+            setUniversalSearchOpen(false);
+            void handleSelectPerson(person);
+          }}
+          onSelectChat={(chatId) => {
+            setUniversalSearchOpen(false);
+            handleSelectConversation(chatId);
+          }}
+          onSelectMessage={(conversationId, messageId) => {
+            setUniversalSearchOpen(false);
+            handleSelectConversation(conversationId, messageId);
+          }}
+          onOpenFlexAi={() => {
+            setUniversalSearchOpen(false);
+            setFlexAiOpen(true);
+          }}
+        />
+      );
+    }
+
     if (mainView === 'activity') {
       return (
         <ActivityView
@@ -8552,8 +8787,10 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
         onTeammateOpenProfile={openUserProfileFromTeammate}
         onTeammateAddFriend={handleTeammateAddFriend}
         friendUserIds={friendUserIds}
-        onSelectPerson={(person) => {
-          void handleSelectPerson(person);
+        universalSearchOpen={universalSearchOpen}
+        onOpenUniversalSearch={() => {
+          setMainView('chat');
+          setUniversalSearchOpen((open) => !open);
         }}
         onMessageSelf={handleMessageSelf}
         newConversationOpen={newConversationOpen}
@@ -8562,15 +8799,6 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
           void handleOpenDirectChat(userId);
         }}
         onNavigate={handleNavigate}
-        notificationSettings={notificationSettings}
-        onNotificationSettingsUpdated={(next) => {
-          notificationSettingsRef.current = next;
-          setNotificationSettings(next);
-        }}
-        onOpenNotificationSettings={() => {
-          setProfileInitialTab('notifications');
-          handleNavigate('profile');
-        }}
         onCreateHub={async (name, memberIds) => {
           const result = await createHubChannel({ name, memberIds });
 

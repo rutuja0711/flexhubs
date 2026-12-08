@@ -45,6 +45,7 @@ import { isPerfEnabled, perfRecordRender, perfSetGauge } from '../dev/perfInstru
 import { isMessageListVirtualizationEnabled } from '../dev/messageListVirtualization';
 import { registerMessageListVirtuosoLayoutSync } from './messageListVirtuosoSync';
 import { fetchMediaBlob } from '../mediaBlob';
+import { writeImageBlobToClipboard } from './clipboardImage';
 import { formatMessageDayDivider, formatMessageTimestamp, messageDayKey } from './format';
 import { Avatar, EnhanceSparkleIcon } from './ChatIcons';
 import { MessageMenu } from './MessageMenu';
@@ -64,6 +65,7 @@ import { buildMessageContextMenuItems } from './messageContextMenuItems';
 import { useToast } from '../ui/Toast';
 import { CalendarEventMessage } from './CalendarEventMessage';
 import { countMessagesBelowAnchor } from './messageListNewBelow';
+import { groupAdjacentPhotoMessages } from '../../shared/chatPhotoGroups';
 import {
   STICK_TO_BOTTOM_THRESHOLD_PX,
   VIRTUOSO_AUTOSCROLL_MIN_INTERVAL_MS,
@@ -873,6 +875,7 @@ const MessageRow = memo(function MessageRow({
                   ))}
                 </div>
               ) : null}
+
             </div>
 
             <div
@@ -1206,9 +1209,10 @@ export function MessageList({
 
     setAllowMessageAppear(true);
   }, [conversationId, showInitialLoading]);
+  const displayMessages = useMemo(() => groupAdjacentPhotoMessages(messages), [messages]);
   const listEntries = useMemo(
-    () => buildMessageListEntries(messages, unreadAnchorMessageId),
-    [messages, unreadAnchorMessageId],
+    () => buildMessageListEntries(displayMessages, unreadAnchorMessageId),
+    [displayMessages, unreadAnchorMessageId],
   );
 
   const triggerLoadOlder = useCallback(
@@ -2280,14 +2284,7 @@ export function MessageList({
     async (url: string) => {
       try {
         const blob = await fetchMediaBlob(url);
-        const mimeType =
-          blob.type && blob.type.startsWith('image/') ? blob.type : 'image/png';
-
-        await navigator.clipboard.write([
-          new ClipboardItem({
-            [mimeType]: blob.type === mimeType ? blob : new Blob([blob], { type: mimeType }),
-          }),
-        ]);
+        await writeImageBlobToClipboard(blob);
         toast.success('Image copied to clipboard.');
       } catch {
         toast.error('Could not copy image to clipboard.');

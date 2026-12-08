@@ -7,6 +7,7 @@ import type {
   NotificationItem,
   TeammateItem,
 } from '../../../../shared/messages';
+import { applyPhotoAlbumRegistryToMessages } from '../../../../shared/photoAlbumRegistry';
 import {
   applyMessageReadReceipts,
   compareMessagesChronologically,
@@ -318,7 +319,9 @@ export function commitMessages(
     return readBy.length > 0 ? { ...message, readBy } : message;
   });
 
-  return enrichMessageReplies(filterMainChatMessages(withReaders)).sort(compareMessagesChronologically);
+  return applyPhotoAlbumRegistryToMessages(
+    enrichMessageReplies(filterMainChatMessages(withReaders)).sort(compareMessagesChronologically),
+  );
 }
 
 export function appendMessage(

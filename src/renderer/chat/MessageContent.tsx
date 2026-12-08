@@ -20,9 +20,21 @@ import { VoiceNoteBubble } from './VoiceNoteBubble';
 import { SendingProgressRing } from '../ui/SendingProgressRing';
 import { PollMessage } from './PollMessage';
 import { CallMessage } from './CallMessage';
+import { MessageLinkPreviews } from './LinkPreviewCard';
+import { ChatImageGallery } from './ChatImageGallery';
+import { extractImageUrlsFromMessageItem } from '../../shared/chatPhotoGroups';
 
 type MessageContentProps = {
-  message: Pick<MessageItem, 'content' | 'media' | 'messageType' | 'deletedForEveryone' | 'poll'>;
+  message: Pick<
+    MessageItem,
+    | 'content'
+    | 'media'
+    | 'messageType'
+    | 'deletedForEveryone'
+    | 'poll'
+    | 'linkPreviews'
+    | 'galleryImageUrls'
+  >;
   highlightTerm?: string;
   onVotePoll?: (optionId: string) => void;
   pollDisabled?: boolean;
@@ -216,10 +228,16 @@ export function MessageContent({
 
   const mediaFrameClass = 'w-fit max-w-full';
   const hasCaption = Boolean(visibleText);
+  const galleryImages = extractImageUrlsFromMessageItem(message);
+  const showImageGallery = galleryImages.length >= 2;
 
   return (
     <div className="w-fit max-w-full space-y-2.5">
-      {media.map((item) => {
+      {showImageGallery ? (
+        <ChatImageGallery images={galleryImages} isSending={isSending} sendProgress={sendProgress} />
+      ) : null}
+      {!showImageGallery
+        ? media.map((item) => {
         if (isVoiceMediaAttachment(item, message.messageType) && item.url) {
           return (
             <div key={item.url} className="max-w-full">
@@ -329,7 +347,12 @@ export function MessageContent({
             {wrapWithSendOverlay(mediaBody, isSending, sendProgress)}
           </div>
         );
-      })}
+      })
+        : null}
+
+      {message.linkPreviews?.length ? (
+        <MessageLinkPreviews previews={message.linkPreviews} compact={hasCaption || media.length > 0} />
+      ) : null}
 
       {visibleText ? (
         compact ? (

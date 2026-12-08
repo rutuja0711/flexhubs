@@ -171,6 +171,7 @@ import {
   fetchScheduledMessages,
   generateMessageText,
   generateAiReply,
+  suggestReplies,
   parseFlexCommand,
   respondToCalendarEvent,
   subscribePushNotifications,
@@ -852,6 +853,25 @@ export function registerAllIpc(deps: MainIpcWindowDeps): void {
   );
   ipcMain.handle('extras:ai-reply', (_event, token: string, messageContent: string) =>
     generateAiReply(token, messageContent),
+  );
+  ipcMain.handle(
+    'extras:ai-suggest-replies',
+    (
+      _event,
+      token: string,
+      payloadJson: string,
+    ) => {
+      try {
+        const payload = JSON.parse(payloadJson) as {
+          messageContent: string;
+          senderName?: string;
+          context?: string;
+        };
+        return suggestReplies(token, payload);
+      } catch {
+        return { ok: false, error: 'Invalid suggest-replies payload.' };
+      }
+    },
   );
   ipcMain.handle(
     'extras:ai-flex-command',

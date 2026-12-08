@@ -51,3 +51,32 @@ export function buildCallAudioInputConstraint(): boolean | MediaTrackConstraints
     deviceId: { ideal: deviceId },
   };
 }
+
+export async function sanitizePreferredCallInputDeviceId(): Promise<string> {
+  const deviceId = getPreferredCallInputDeviceId();
+
+  if (deviceId === 'default') {
+    return 'default';
+  }
+
+  const devices = await listAudioInputDevices();
+
+  if (!devices.some((device) => device.deviceId === deviceId)) {
+    setPreferredCallInputDeviceId('default');
+    return 'default';
+  }
+
+  return deviceId;
+}
+
+export async function acquireCallMicrophoneStream(): Promise<MediaStream> {
+  const deviceId = await sanitizePreferredCallInputDeviceId();
+  const audio: boolean | MediaTrackConstraints =
+    deviceId === 'default' ? true : { deviceId: { ideal: deviceId } };
+
+  try {
+    return await navigator.mediaDevices.getUserMedia({ audio, video: false });
+  } catch {
+    return await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+  }
+}

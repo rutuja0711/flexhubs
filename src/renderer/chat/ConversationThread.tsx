@@ -37,7 +37,7 @@ import {
   isThreadReply,
   formatMessagePreview,
 } from '../../shared/messages';
-import { buildQuickReplySuggestions, readQuickReplySourceText } from './quickReplySuggestionRules';
+import { useFlexAiSuggestedReplies } from '../hooks/useFlexAiSuggestedReplies';
 import { sendThreadTextReply } from './threadReplySend';
 import { validateSearchInput } from '../../shared/search';
 import { filterEditableMessageMedia, messageEditHasChanges } from '../../shared/messageEditPlan';
@@ -98,6 +98,7 @@ export type ConversationThreadProps = {
   onRetryMessage?: (messageId: string) => void;
   onSendMedia?: (item: GifPickerItem, kind: 'gif' | 'sticker', replyToId?: string, threadRootId?: string) => void;
   onSendFile?: (file: File, caption?: string, replyToId?: string, threadRootId?: string) => void;
+  onSendFiles?: (files: File[], caption?: string, replyToId?: string, threadRootId?: string) => void;
   onSendVoice?: (file: File, caption?: string, replyToId?: string, threadRootId?: string) => void;
   onUnauthorized: (status?: number) => boolean;
   currentUserId: string | null;
@@ -185,6 +186,7 @@ function ConversationThreadComponent({
   onRetryMessage,
   onSendMedia,
   onSendFile,
+  onSendFiles,
   onSendVoice,
   onUnauthorized,
   currentUserId,
@@ -264,6 +266,7 @@ function ConversationThreadComponent({
   const composerEditFileInputRef = useRef<HTMLInputElement>(null);
   const composerDraftBackupRef = useRef('');
   const [aiReplyLoadingMessageId, setAiReplyLoadingMessageId] = useState<string | null>(null);
+  const [sendingSuggestionText, setSendingSuggestionText] = useState<string | null>(null);
   const [threadRootMessage, setThreadRootMessage] = useState<MessageItem | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -374,17 +377,19 @@ function ConversationThreadComponent({
       return '';
     }
 
-    const customStatus = conversation.peerStatusMessage?.trim();
-
-    if (customStatus) {
-      return customStatus;
-    }
-
     if (peerPresenceVisible && directPeerPresence) {
       return presenceLabel(directPeerPresence) ?? 'Available';
     }
 
     return presenceLabel(conversation.status) ?? 'Available';
+  })();
+
+  const statusMessageLine = (() => {
+    if (conversation.isSelf || conversation.kind !== 'direct' || peerBlockedViewer) {
+      return '';
+    }
+
+    return conversation.peerStatusMessage?.trim() ?? '';
   })();
 
   useEffect(() => {
@@ -509,46 +514,31 @@ function ConversationThreadComponent({
   }, [blockedUserIds, conversation.kind, currentUserId, messages]);
   const threadsEnabled = conversation.kind === 'hub';
 
-  const quickReplyContext = useMemo(() => {
-    if (composerEditMessage || peerBlockedByCurrentUser || peerBlockedViewer) {
-      return { suggestions: [] as string[], messageId: null as string | null };
-    }
-
-    const lastMessage = mainChatMessages[mainChatMessages.length - 1];
-    if (!lastMessage || lastMessage.isOwn) {
-      return { suggestions: [], messageId: null };
-    }
-
-    const preview = readQuickReplySourceText(lastMessage);
-    if (!preview) {
-      return { suggestions: [], messageId: null };
-    }
-
-    return {
-      suggestions: buildQuickReplySuggestions(preview),
-      messageId: lastMessage.id,
-    };
-  }, [composerEditMessage, mainChatMessages, peerBlockedByCurrentUser, peerBlockedViewer]);
-
-  const quickReplySuggestions = quickReplyContext.suggestions;
-  const quickReplySourceMessageId = quickReplyContext.messageId;
-
   const composerInputDisabled =
     (loading && messages.length === 0) || peerBlockedByCurrentUser || peerBlockedViewer;
-  const showQuickReplySuggestions =
+
+  const flexAiSuggestionsEnabled =
     !composerEditMessage &&
     !composerInputDisabled &&
+    !threadRootMessage &&
+    !searchOpen &&
+    !replyingToMessage;
+
+  const flexAiSuggestions = useFlexAiSuggestedReplies({
+    conversationId: conversation.id,
+    messages: mainChatMessages,
+    enabled: flexAiSuggestionsEnabled,
+  });
+
+  const showFlexAiSuggestionRow =
+    flexAiSuggestionsEnabled &&
     !isSending &&
     !draft.trim() &&
-    quickReplySuggestions.length > 0;
-  const showQuickReplyAiAction =
-    Boolean(quickReplySourceMessageId) &&
-    !composerEditMessage &&
-    !composerInputDisabled &&
-    !isSending &&
-    !draft.trim();
+    flexAiSuggestions.hasTarget &&
+    (flexAiSuggestions.loading || flexAiSuggestions.suggestions.length > 0);
+
   const showComposerSuggestionBar =
-    typingParticipants.length > 0 || showQuickReplySuggestions || showQuickReplyAiAction;
+    typingParticipants.length > 0 || showFlexAiSuggestionRow;
 
   const handleAiReplyMessage = useCallback(
     async (messageId: string) => {
@@ -1062,7 +1052,23 @@ function ConversationThreadComponent({
           <div className="flex items-center gap-2">
             <h2 className="truncate text-base font-bold tracking-tight text-app-text group-hover:text-accent-soft transition-colors">{title}</h2>
           </div>
-          <p className="truncate text-xs font-medium text-app-muted mt-0.5">{subtitle}</p>
+          {conversation.isSelf ? (
+            <p className="truncate text-xs font-medium text-app-muted mt-0.5">{subtitle}</p>
+          ) : (
+            <>
+              {subtitle ? (
+                <p className="truncate text-xs font-medium text-app-muted mt-0.5">{subtitle}</p>
+              ) : null}
+              {statusMessageLine ? (
+                <p
+                  className="truncate text-xs text-app-muted mt-0.5 line-clamp-1"
+                  title={statusMessageLine}
+                >
+                  {statusMessageLine}
+                </p>
+              ) : null}
+            </>
+          )}
         </div>
         <div className="flex items-center gap-1.5">
           {aiReplyLoadingMessageId ? (
@@ -1487,21 +1493,24 @@ function ConversationThreadComponent({
       {showComposerSuggestionBar ? (
         <ComposerSuggestionBar
           typingParticipants={threadStickToBottom ? typingParticipants : []}
-          suggestions={showQuickReplySuggestions ? quickReplySuggestions : []}
-          onSelectSuggestion={(text) => {
-            onSend(replyingToMessage?.id, text);
-            setReplyingToMessage(null);
-          }}
-          onAiReply={
-            showQuickReplyAiAction && quickReplySourceMessageId
-              ? () => {
-                  void handleAiReplyMessage(quickReplySourceMessageId);
-                }
-              : undefined
+          suggestions={showFlexAiSuggestionRow ? flexAiSuggestions.suggestions : []}
+          loading={showFlexAiSuggestionRow ? flexAiSuggestions.loading : false}
+          refreshing={flexAiSuggestions.refreshing}
+          onRefreshSuggestions={
+            showFlexAiSuggestionRow ? flexAiSuggestions.refresh : undefined
           }
-          aiReplyLoading={Boolean(
-            quickReplySourceMessageId && aiReplyLoadingMessageId === quickReplySourceMessageId,
-          )}
+          sendingText={sendingSuggestionText}
+          sendDisabled={Boolean(sendingSuggestionText)}
+          onSelectSuggestion={(text) => {
+            const trimmed = text.trim();
+            if (!trimmed) {
+              return;
+            }
+            setSendingSuggestionText(trimmed);
+            // Quick suggestion chips are normal messages, not quoted replies.
+            onSend(undefined, trimmed);
+            window.setTimeout(() => setSendingSuggestionText(null), 800);
+          }}
         />
       ) : null}
 
@@ -1561,6 +1570,14 @@ function ConversationThreadComponent({
                   setReplyingToMessage(null);
                 }
               : undefined
+        }
+        onSendFiles={
+          composerEditMessage || !onSendFiles
+            ? undefined
+            : (files, caption) => {
+                onSendFiles(files, caption, replyingToMessage?.id);
+                setReplyingToMessage(null);
+              }
         }
         onSendVoice={
           onSendVoice
