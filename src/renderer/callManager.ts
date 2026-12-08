@@ -215,6 +215,10 @@ function formatCallMediaError(error: unknown): string {
     return 'No microphone was found. Connect one and try again.';
   }
 
+  if (normalized.includes('not publishing')) {
+    return 'Could not start your microphone. Close other apps using the mic and try again.';
+  }
+
   if (normalized.includes('notreadable') || normalized.includes('track started')) {
     return 'Your mic or camera is in use by another app. Close it and try again.';
   }
@@ -260,6 +264,10 @@ function formatCallPermissionNotice(error: string): string {
 
 function isCallPermissionMessage(message: string): boolean {
   const normalized = message.toLowerCase();
+
+  if (normalized.includes('not publishing')) {
+    return false;
+  }
 
   return (
     normalized.includes('permission') ||
@@ -902,6 +910,10 @@ export function useCallManager({
       const phase = active.phase;
 
       if (active.callId === payload.callId && (phase === 'incoming' || phase === 'connecting')) {
+        return;
+      }
+
+      if (!active.isInitiator && phase === 'connecting') {
         return;
       }
 
@@ -2103,25 +2115,25 @@ export function useCallManager({
       const notice = isCallPermissionMessage(message) ? formatCallPermissionNotice(message) : message;
       reportError(notice);
       await disconnectRoom();
-      setSession((current) =>
-        current.callId === active.callId
-          ? {
-              ...current,
-              phase: 'incoming',
-              liveToken,
-              connectedAt: null,
-            }
-          : current,
-      );
-      armIncomingCallTimeout({
-        callId: active.callId,
-        conversationId: active.conversationId,
-        caller: {
-          id: active.peerUserId!,
-          username: active.peerLabel,
-          avatar: active.peerAvatar,
-        },
-      });
+      seenCallIdsRef.current.add(active.callId);
+      if (currentUserId && active.peerUserId) {
+        const rejectPayload = {
+          callId: active.callId,
+          conversationId: active.conversationId,
+          reason: 'declined' as const,
+        };
+        void broadcastDirectCallSignalBurst(
+          [
+            getUserCallChannelName(active.peerUserId),
+            getUserCallChannelName(currentUserId),
+          ],
+          'call:reject',
+          rejectPayload,
+          2,
+        ).catch(() => undefined);
+      }
+      void writeCallLogSnapshot(snapshotCallContext(), 'declined', 0);
+      resetSession();
     } finally {
       setBusy(false);
     }
@@ -2133,6 +2145,9 @@ export function useCallManager({
     disconnectRoom,
     ensureCallSignalingReady,
     reportError,
+    resetSession,
+    snapshotCallContext,
+    writeCallLogSnapshot,
   ]);
 
   const deliverDirectCallEndSignal = useCallback(

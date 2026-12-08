@@ -84,6 +84,7 @@ export function CallRingingView({
           : 'In call';
 
   const showMicReadyBadge = micAccess === 'ready';
+  const showMicDeniedHint = micAccess === 'denied';
   const deviceControlsDisabled = busy || phase === 'connecting';
 
   return (
@@ -138,6 +139,10 @@ export function CallRingingView({
                   <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">
                     <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden />
                     Ready
+                  </span>
+                ) : showMicDeniedHint ? (
+                  <span className="text-[10px] font-medium text-amber-700">
+                    Allow mic in System Settings
                   </span>
                 ) : null}
               </div>

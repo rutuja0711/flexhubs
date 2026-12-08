@@ -1,6 +1,9 @@
 import { Track, type AudioCaptureOptions, type Room } from 'livekit-client';
 import { getPreferredAudioOutputDeviceId } from '../audioOutputDevice';
-import { getPreferredCallInputDeviceId } from '../callInputDevice';
+import {
+  buildCallAudioInputConstraint,
+  sanitizePreferredCallInputDeviceId,
+} from '../callInputDevice';
 
 type RoomWithDeviceSwitch = Room & {
   switchActiveDevice?: (kind: MediaDeviceKind, deviceId: string) => Promise<void>;
@@ -17,8 +20,21 @@ export function isLocalMicrophonePublished(room: Room): boolean {
   return Boolean(publication?.track && !publication.isMuted);
 }
 
+function captureOptionsForPreferredMic(): AudioCaptureOptions {
+  const audio = buildCallAudioInputConstraint();
+
+  if (typeof audio !== 'object') {
+    return { ...DEFAULT_CAPTURE_OPTIONS };
+  }
+
+  return {
+    ...DEFAULT_CAPTURE_OPTIONS,
+    deviceId: audio.deviceId,
+  };
+}
+
 export async function applyPreferredCallInputToLiveKitRoom(room: Room): Promise<void> {
-  const preferredId = getPreferredCallInputDeviceId();
+  const preferredId = await sanitizePreferredCallInputDeviceId();
 
   if (!preferredId || preferredId === 'default') {
     return;
@@ -27,6 +43,10 @@ export async function applyPreferredCallInputToLiveKitRoom(room: Room): Promise<
   const switchable = room as RoomWithDeviceSwitch;
 
   if (typeof switchable.switchActiveDevice !== 'function') {
+    return;
+  }
+
+  if (!isLocalMicrophonePublished(room)) {
     return;
   }
 
@@ -66,7 +86,17 @@ export async function applyPreferredCallOutputToLiveKitRoom(room: Room): Promise
 }
 
 export async function enableLocalMicrophoneForLiveKitRoom(room: Room): Promise<void> {
-  await room.localParticipant.setMicrophoneEnabled(true, { ...DEFAULT_CAPTURE_OPTIONS });
+  await sanitizePreferredCallInputDeviceId();
+
+  const tryEnable = async (options: AudioCaptureOptions) => {
+    await room.localParticipant.setMicrophoneEnabled(true, options);
+  };
+
+  try {
+    await tryEnable(captureOptionsForPreferredMic());
+  } catch {
+    await tryEnable({ ...DEFAULT_CAPTURE_OPTIONS });
+  }
 
   if (!isLocalMicrophonePublished(room)) {
     throw new Error('Microphone is not publishing.');
@@ -75,10 +105,12 @@ export async function enableLocalMicrophoneForLiveKitRoom(room: Room): Promise<v
   await applyPreferredCallInputToLiveKitRoom(room);
 
   if (!isLocalMicrophonePublished(room)) {
-    await room.localParticipant.setMicrophoneEnabled(true, { ...DEFAULT_CAPTURE_OPTIONS });
+    await tryEnable({ ...DEFAULT_CAPTURE_OPTIONS });
   }
 
   if (!isLocalMicrophonePublished(room)) {
-    throw new Error('Microphone is not publishing.');
+    throw new Error(
+      'Microphone is not publishing. Close other apps using the mic and try again.',
+    );
   }
 }

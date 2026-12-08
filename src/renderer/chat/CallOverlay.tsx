@@ -157,11 +157,17 @@ export function CallOverlay({
     !session.isInitiator &&
     session.phase === 'incoming';
 
+  const calleeConnecting =
+    session.phase === 'connecting' && !session.isInitiator && !session.isGroup;
+
   const showRingingUi =
-    session.phase === 'incoming' || session.phase === 'outgoing';
+    session.phase === 'incoming' ||
+    session.phase === 'outgoing' ||
+    calleeConnecting;
 
   const showInCallPanel = session.phase === 'active';
-  const showConnectingUi = session.phase === 'connecting';
+  const showConnectingUi =
+    session.phase === 'connecting' && !calleeConnecting;
 
   const isLive = session.phase === 'active';
   const durationLabel = useCallDuration(session.connectedAt, isLive);

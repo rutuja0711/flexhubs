@@ -4,6 +4,7 @@ import { normalizeCallHistoryList } from '../shared/calls';
 import type { RealtimeClientConfig } from '../shared/realtime';
 import { readSupabasePublicConfig } from '../shared/supabaseEnv';
 import { getStoredToken } from './authApi';
+import { acquireCallMicrophoneStream } from './callInputDevice';
 
 async function withToken<T>(
   action: (token: string) => Promise<ApiResult<T>>,
@@ -153,11 +154,17 @@ async function probeCallMediaAccess(requestCamera: boolean): Promise<ApiResult<{
   }
 
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: true,
-      video: requestCamera,
-    });
-    stream.getTracks().forEach((track) => track.stop());
+    const audioStream = await acquireCallMicrophoneStream();
+    audioStream.getTracks().forEach((track) => track.stop());
+
+    if (requestCamera) {
+      const videoStream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: true,
+      });
+      videoStream.getTracks().forEach((track) => track.stop());
+    }
+
     return { ok: true, data: { ok: true } };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

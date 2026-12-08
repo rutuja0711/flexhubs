@@ -6,6 +6,7 @@ import {
   setPreferredAudioOutputDeviceId,
 } from '../audioOutputDevice';
 import {
+  acquireCallMicrophoneStream,
   getPreferredCallInputDeviceId,
   labelForAudioInputDevice,
   listAudioInputDevices,
@@ -36,6 +37,33 @@ async function readMicrophonePermissionState(): Promise<CallMicAccessState> {
   }
 }
 
+async function probeMicrophoneReady(): Promise<CallMicAccessState> {
+  const permissionState = await readMicrophonePermissionState();
+
+  if (permissionState === 'denied') {
+    return 'denied';
+  }
+
+  try {
+    const stream = await acquireCallMicrophoneStream();
+    stream.getTracks().forEach((track) => track.stop());
+    return 'ready';
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const normalized = message.toLowerCase();
+
+    if (
+      normalized.includes('notallowed') ||
+      normalized.includes('permission denied') ||
+      normalized.includes('permission-denied')
+    ) {
+      return 'denied';
+    }
+
+    return permissionState;
+  }
+}
+
 export function useCallRingingDevices(active: boolean) {
   const [micAccess, setMicAccess] = useState<CallMicAccessState>('unknown');
   const [audioInputs, setAudioInputs] = useState<MediaDeviceInfo[]>([]);
@@ -50,8 +78,8 @@ export function useCallRingingDevices(active: boolean) {
   }, []);
 
   const syncMicAccessFromSystem = useCallback(async () => {
-    const permissionState = await readMicrophonePermissionState();
-    setMicAccess(permissionState);
+    const state = await probeMicrophoneReady();
+    setMicAccess(state);
     await refreshDevices();
   }, [refreshDevices]);
 
@@ -69,17 +97,18 @@ export function useCallRingingDevices(active: boolean) {
     }
 
     const onDeviceChange = () => {
-      void refreshDevices();
+      void syncMicAccessFromSystem();
     };
 
     mediaDevices.addEventListener('devicechange', onDeviceChange);
     return () => mediaDevices.removeEventListener('devicechange', onDeviceChange);
-  }, [active, refreshDevices, syncMicAccessFromSystem]);
+  }, [active, syncMicAccessFromSystem]);
 
   const onInputChange = useCallback((deviceId: string) => {
     const normalized = deviceId.trim() || 'default';
     setSelectedInputId(normalized);
     setPreferredCallInputDeviceId(normalized);
+    void probeMicrophoneReady().then(setMicAccess);
   }, []);
 
   const onOutputChange = useCallback((deviceId: string) => {

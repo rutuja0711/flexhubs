@@ -13,12 +13,14 @@ export async function ensureMacMediaPermissions(
     return { ok: true, appName };
   }
 
-  const micStatus = systemPreferences.getMediaAccessStatus('microphone');
-  let micGranted = micStatus === 'granted';
+  let micStatus = systemPreferences.getMediaAccessStatus('microphone');
 
-  if (!micGranted) {
-    micGranted = await systemPreferences.askForMediaAccess('microphone');
+  if (micStatus !== 'granted') {
+    await systemPreferences.askForMediaAccess('microphone');
+    micStatus = systemPreferences.getMediaAccessStatus('microphone');
   }
+
+  const micGranted = micStatus === 'granted';
 
   if (!micGranted) {
     return {
@@ -32,12 +34,14 @@ export async function ensureMacMediaPermissions(
     return { ok: true, appName };
   }
 
-  const cameraStatus = systemPreferences.getMediaAccessStatus('camera');
-  let cameraGranted = cameraStatus === 'granted';
+  let cameraStatus = systemPreferences.getMediaAccessStatus('camera');
 
-  if (!cameraGranted) {
-    cameraGranted = await systemPreferences.askForMediaAccess('camera');
+  if (cameraStatus !== 'granted') {
+    await systemPreferences.askForMediaAccess('camera');
+    cameraStatus = systemPreferences.getMediaAccessStatus('camera');
   }
+
+  const cameraGranted = cameraStatus === 'granted';
 
   if (!cameraGranted) {
     return {
