@@ -20,6 +20,7 @@ import {
   resolveNotificationConversationId,
   resolveThreadRootId,
 } from '../../../../shared/messages';
+import { isMessageDeletedForEveryoneTombstone } from '../../../../shared/messageDeletions';
 
 export type ConversationTypingState = {
   userIds: string[];
@@ -63,6 +64,42 @@ export function stripConversationMessageNotifications(
     (notification) =>
       !notificationBelongsToConversation(notification, conversationId, conversations),
   );
+}
+
+export function filterActivityNotificationsForDeletedMessages(
+  notifications: NotificationItem[],
+  hiddenMessageIds?: ReadonlySet<string>,
+): NotificationItem[] {
+  return notifications.filter((notification) => {
+    const messageId = notification.messageId?.trim();
+
+    if (!messageId) {
+      return true;
+    }
+
+    if (isMessageDeletedForEveryoneTombstone(messageId)) {
+      return false;
+    }
+
+    if (hiddenMessageIds?.has(messageId)) {
+      return false;
+    }
+
+    return true;
+  });
+}
+
+export function stripActivityNotificationsForMessageId(
+  notifications: NotificationItem[],
+  messageId: string,
+): NotificationItem[] {
+  const trimmed = messageId.trim();
+
+  if (!trimmed) {
+    return notifications;
+  }
+
+  return notifications.filter((notification) => notification.messageId?.trim() !== trimmed);
 }
 
 export function resolveConversationUnreadCountOverride(

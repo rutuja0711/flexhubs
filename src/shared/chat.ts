@@ -1850,6 +1850,19 @@ function directDedupeKey(conversation: ConversationItem): string | null {
   return `user:${conversation.peerUserId.toLowerCase()}`;
 }
 
+function mergeSelfConversationPick(
+  existing: ConversationItem,
+  incoming: ConversationItem,
+): ConversationItem {
+  const keepExisting = conversationRecency(existing) >= conversationRecency(incoming);
+  const winner = keepExisting ? existing : incoming;
+  const loser = keepExisting ? incoming : existing;
+  return {
+    ...winner,
+    isPinned: winner.isPinned || loser.isPinned,
+  };
+}
+
 export function dedupeDirectConversations(conversations: ConversationItem[]): ConversationItem[] {
   const byId = new Map<string, ConversationItem>();
 
@@ -1857,10 +1870,24 @@ export function dedupeDirectConversations(conversations: ConversationItem[]): Co
     byId.set(conversation.id, conversation);
   }
 
+  let selfConversation: ConversationItem | null = null;
+  const withoutSelf: ConversationItem[] = [];
+
+  for (const conversation of byId.values()) {
+    if (conversation.isSelf) {
+      selfConversation = selfConversation
+        ? mergeSelfConversationPick(selfConversation, conversation)
+        : conversation;
+      continue;
+    }
+
+    withoutSelf.push(conversation);
+  }
+
   const byPeer = new Map<string, ConversationItem>();
   const passthrough: ConversationItem[] = [];
 
-  for (const conversation of byId.values()) {
+  for (const conversation of withoutSelf) {
     const key = directDedupeKey(conversation);
 
     if (!key) {
@@ -1889,7 +1916,6 @@ export function dedupeDirectConversations(conversations: ConversationItem[]): Co
   for (const conversation of passthrough) {
     if (
       conversation.kind !== 'direct' ||
-      conversation.isSelf ||
       conversation.peerUserId ||
       !isBrokenDirectTitle(conversation.title)
     ) {
@@ -1905,7 +1931,8 @@ export function dedupeDirectConversations(conversations: ConversationItem[]): Co
     }
   }
 
-  return [...finalPassthrough, ...brokenTitleByKey.values(), ...byPeer.values()];
+  const deduped = [...finalPassthrough, ...brokenTitleByKey.values(), ...byPeer.values()];
+  return selfConversation ? [selfConversation, ...deduped] : deduped;
 }
 
 export function repairConversationPeerIds(

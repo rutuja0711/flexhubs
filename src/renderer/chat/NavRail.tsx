@@ -18,7 +18,17 @@ import {
   getUserDisplayName,
   getWorkspaceShortName,
 } from '../../shared/user';
-import { getEffectivePresenceStatus, subscribePresenceManager } from '../presenceManager';
+import {
+  STATUS_MESSAGE_PRESETS,
+  formatStatusPresetMessage,
+} from '../../shared/statusPresets';
+import {
+  getEffectivePresenceStatus,
+  getPresenceStatusMessage,
+  setManualPresenceStatus,
+  subscribePresenceManager,
+} from '../presenceManager';
+import { saveUserStatus } from '../chatApi';
 import { useToast } from '../ui/Toast';
 import {
   applyUserPresenceUiLabel,
@@ -46,12 +56,14 @@ export function NavRail({ unreadCount, user, activeView, onNavigate, onGoHome, o
   const [presenceStatus, setPresenceStatus] = useState<UserPresenceStatus>(() => getEffectivePresenceStatus());
   const [statusUiLabel, setStatusUiLabel] = useState<PresenceStatusUiLabel>(() => presenceUiLabelFromEffectiveStatus());
   const [statusSaving, setStatusSaving] = useState(false);
+  const [statusMessageLine, setStatusMessageLine] = useState(() => getPresenceStatusMessage());
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const syncPresence = () => {
       setPresenceStatus(getEffectivePresenceStatus());
       setStatusUiLabel(presenceUiLabelFromEffectiveStatus());
+      setStatusMessageLine(getPresenceStatusMessage());
     };
 
     syncPresence();
@@ -92,6 +104,28 @@ export function NavRail({ unreadCount, user, activeView, onNavigate, onGoHome, o
 
     setStatusUiLabel(label);
     setStatusMenuOpen(false);
+  };
+
+  const handleStatusPresetSelect = async (index: number) => {
+    const preset = STATUS_MESSAGE_PRESETS[index];
+    if (!preset || statusSaving) {
+      return;
+    }
+
+    const message = formatStatusPresetMessage(preset);
+    setStatusSaving(true);
+    const apiStatus = getEffectivePresenceStatus();
+    const result = await saveUserStatus(apiStatus, message);
+    setStatusSaving(false);
+
+    if (!result.ok) {
+      toast.error(result.error);
+      return;
+    }
+
+    setManualPresenceStatus(apiStatus, message);
+    setStatusMessageLine(message);
+    toast.success('Status updated.');
   };
 
   const navItemKeys: MainView[] = ['activity', 'calls', 'saved', 'calendar'];
@@ -247,8 +281,36 @@ export function NavRail({ unreadCount, user, activeView, onNavigate, onGoHome, o
                     {email ? (
                       <div className="truncate text-xs text-app-muted">{email}</div>
                     ) : null}
+                    {statusMessageLine.trim() ? (
+                      <div className="mt-1 line-clamp-2 text-xs text-app-muted">{statusMessageLine.trim()}</div>
+                    ) : null}
                   </div>
                 </div>
+              </div>
+
+              <div className="px-2 pb-2">
+                <p className="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-app-muted">
+                  Quick status
+                </p>
+                <ul className="mb-2 max-h-40 overflow-y-auto rounded-xl border border-app-border">
+                  {STATUS_MESSAGE_PRESETS.map((preset, index) => (
+                    <li key={preset.label}>
+                      <button
+                        type="button"
+                        disabled={statusSaving}
+                        className={`flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs transition-colors hover:bg-black/[0.05] disabled:opacity-60 dark:hover:bg-white/[0.06] ${
+                          index < STATUS_MESSAGE_PRESETS.length - 1 ? 'border-b border-app-border' : ''
+                        }`}
+                        onClick={() => void handleStatusPresetSelect(index)}
+                      >
+                        <span className="text-base leading-none" aria-hidden="true">
+                          {preset.emoji}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate font-medium text-app-text">{preset.label}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
               </div>
 
               <div className="relative px-2 pb-2">

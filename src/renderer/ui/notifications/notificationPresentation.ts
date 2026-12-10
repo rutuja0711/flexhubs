@@ -59,13 +59,18 @@ function parseFriendRequestSenderName(
   return 'Someone';
 }
 
-function parseReplyNotificationBody(body: string): { actor: string; preview: string } | null {
+export function parseReplyNotificationBody(body: string): {
+  actor: string;
+  preview: string;
+  variant: 'thread' | 'direct' | 'your_message';
+} | null {
   const trimmed = body.trim();
   const repliedToYou = trimmed.match(/^(.+?)\s+replied to you:\s*([\s\S]*)$/i);
   if (repliedToYou) {
     return {
       actor: repliedToYou[1].trim(),
       preview: repliedToYou[2].trim(),
+      variant: 'direct',
     };
   }
 
@@ -74,10 +79,35 @@ function parseReplyNotificationBody(body: string): { actor: string; preview: str
     return {
       actor: repliedInThread[1].trim(),
       preview: repliedInThread[2].trim(),
+      variant: 'thread',
+    };
+  }
+
+  const repliedToYourMessage = trimmed.match(/^(.+?)\s+replied to your message:\s*([\s\S]*)$/i);
+  if (repliedToYourMessage) {
+    return {
+      actor: repliedToYourMessage[1].trim(),
+      preview: repliedToYourMessage[2].trim(),
+      variant: 'your_message',
     };
   }
 
   return null;
+}
+
+export function replyActionPhrase(
+  body: string,
+  variant?: 'thread' | 'direct' | 'your_message' | null,
+): string {
+  const resolved = variant ?? parseReplyNotificationBody(body)?.variant;
+  if (resolved === 'thread') return 'replied in thread';
+  if (resolved === 'direct') return 'replied to you';
+  if (resolved === 'your_message') return 'replied to your message';
+  const lower = body.toLowerCase();
+  if (lower.includes('replied in thread')) return 'replied in thread';
+  if (lower.includes('replied to you')) return 'replied to you';
+  if (lower.includes('replied to your message')) return 'replied to your message';
+  return 'replied';
 }
 
 function parseSenderName(
@@ -308,7 +338,6 @@ function resolveAvatar(
     if (hubName) {
       if (
         presentationType === 'mention' ||
-        presentationType === 'thread_reply' ||
         presentationType === 'group_chat' ||
         presentationType === 'hub_message' ||
         notification.title.trim().toLowerCase() === 'new message' ||
@@ -401,9 +430,21 @@ export function mapNotificationItemToFlexHubsData(
     const reply = parseReplyNotificationBody(formattedBody);
     if (reply) {
       data.title = reply.actor || data.title;
-      data.body = reply.preview || 'Replied in thread';
+      data.body =
+        reply.preview ||
+        (reply.variant === 'thread'
+          ? 'Reply in thread'
+          : reply.variant === 'direct'
+            ? 'Reply to you'
+            : 'Replied to your message');
     } else {
-      data.body = contentBody.trim() || formattedBody.trim() || 'Replied in thread';
+      data.body = contentBody.trim() || formattedBody.trim() || 'Reply';
+    }
+    const conversation = notification.conversationId
+      ? options.conversations.find((item) => item.id === notification.conversationId)
+      : null;
+    if (conversation && conversation.kind !== 'direct') {
+      data.subtitle = conversation.title;
     }
   }
 

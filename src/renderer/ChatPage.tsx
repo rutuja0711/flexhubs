@@ -171,7 +171,7 @@ import type {
 } from '../shared/messages';
 import type { GifPickerItem } from '../shared/gifs';
 import type { ConversationBootstrap } from '../shared/messages';
-import { applyMessageDeletionToList, applyMessageReadReceipts, applyOptimisticPollVote, applyReactionPatch, applyRealtimePeerMessageRead, applyRecentMessageEdits, buildScheduleMessageBody, clearThreadReplyRegistry, compareMessagesChronologically, enrichMessageReplies, extractPeerLastReadMessageIds, farthestMessageIdInTimeline, filterMainChatMessages, findHubInviteForNotification, formatMessagePreview, isAlreadyDeletedForEveryoneError, isDeletedMessage, isPendingHubInviteNotification, markMessageDeletedForEveryone, mergeMessageListsChronologically, mergeMessageUpdates, mergeServerMessagesWithLocal, messageReactionMatchesUser, notificationMatchesHubInviteTarget, patchConversationDetailsForPeerRead, pollOptionIdLooksUnresolved, registerThreadReplyMessage, resolveMessageReadBy, resolveNotificationAction, resolveNotificationConversationId, resolveThreadRootId, userHasMessageReaction, type RecentMessageEdit } from '../shared/messages';
+import { applyMessageDeletionToList, applyMessageReadReceipts, applyOptimisticPollVote, applyReactionPatch, applyRealtimePeerMessageRead, applyRecentMessageEdits, buildScheduleMessageBody, clearThreadReplyRegistry, compareMessagesChronologically, enrichMessageReplies, extractPeerLastReadMessageIds, farthestMessageIdInTimeline, filterMainChatMessages, findHubInviteForNotification, formatMessagePreview, isAlreadyDeletedForEveryoneError, isDeletedMessage, isPendingHubInviteNotification, markMessageDeletedForEveryone, mergeMessageListsChronologically, mergeMessageUpdates, mergeServerMessagesWithLocal, messageReactionMatchesUser, notificationMatchesHubInviteTarget, patchConversationDetailsForPeerRead, pollOptionIdLooksUnresolved, pollVoteCountsSignature, registerThreadReplyMessage, resolveMessageReadBy, resolveNotificationAction, resolveNotificationConversationId, resolveThreadRootId, userHasMessageReaction, type RecentMessageEdit } from '../shared/messages';
 import type { AiTextResult } from '../shared/extras';
 import { hoursToSnoozePreset, inferFlexIntent } from '../shared/extras';
 import type { ProfileSettings } from '../shared/profile';
@@ -356,6 +356,8 @@ import {
   shouldDropHubMessageFromBlockedSender,
   sortConversations,
   stripConversationMessageNotifications,
+  filterActivityNotificationsForDeletedMessages,
+  stripActivityNotificationsForMessageId,
   withDeliveredStatus,
   type ConversationTypingState,
 } from './features/chat/lib/chatPageHelpers';
@@ -1755,6 +1757,28 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
     [handleUnauthorized],
   );
 
+  const dropActivityNotificationsForMessage = useCallback(
+    (messageId: string) => {
+      const trimmed = messageId.trim();
+
+      if (!trimmed) {
+        return;
+      }
+
+      setActivityNotifications((current) => {
+        const next = stripActivityNotificationsForMessageId(current, trimmed);
+
+        if (next.length === current.length) {
+          return current;
+        }
+
+        void refreshUnreadCount(next);
+        return next;
+      });
+    },
+    [refreshUnreadCount],
+  );
+
   const clearHubInviteActivityState = useCallback(
     (target: {
       inviteId?: string | null;
@@ -2366,6 +2390,11 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
       if (options?.markAllRead) {
         notificationList = notificationList.map((item) => ({ ...item, isRead: true }));
       }
+
+      notificationList = filterActivityNotificationsForDeletedMessages(
+        notificationList,
+        locallyHiddenMessageIdsRef.current,
+      );
 
       notificationList = notificationList.filter((notification) => {
         if (!isPendingHubInviteNotification(notification)) {
@@ -3247,7 +3276,8 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
               message.status === next.status &&
               message.content === next.content &&
               message.editedAt === next.editedAt &&
-              message.reactions.length === next.reactions.length
+              message.reactions.length === next.reactions.length &&
+              pollVoteCountsSignature(message.poll) === pollVoteCountsSignature(next.poll)
             );
           });
 
@@ -4134,6 +4164,7 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
         }
 
         setSavedItems((current) => current.filter((item) => item.messageId !== messageId));
+        dropActivityNotificationsForMessage(messageId);
         scheduleConversationsRefresh();
         void syncNotifications();
         return;
@@ -4250,6 +4281,59 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
         }
 
         return;
+      }
+
+      if (type === 'message:updated') {
+        const updateMessage =
+          incomingMessage ?? extractMessageUpdateFromRealtimePayload(event.payload);
+
+        if (updateMessage?.poll) {
+          const rawConversationId =
+            conversationId ??
+            extractConversationId(event.payload) ??
+            extractConversationIdFromRealtime(rawEvent, event.payload);
+          const resolvedConversationId =
+            (rawConversationId
+              ? resolveConversationForMessage(
+                  conversationsRef.current,
+                  rawConversationId,
+                  updateMessage.senderId,
+                ).conversationId
+              : null) ??
+            findConversationIdForMessage(threadCacheRef.current, updateMessage.id) ??
+            (messagesRef.current.some((message) => message.id === updateMessage.id)
+              ? activeConversationId
+              : null);
+
+          if (resolvedConversationId) {
+            const applyPollUpdate = (current: MessageItem[]) =>
+              current.map((message) =>
+                message.id === updateMessage.id
+                  ? preserveMessageOwnership(
+                      mergeMessageUpdates(message, updateMessage),
+                      message,
+                      userId,
+                    )
+                  : message,
+              );
+
+            if (resolvedConversationId === activeConversationId) {
+              setMessages((current) => {
+                const next = applyPollUpdate(current);
+                messagesRef.current = next;
+                return next;
+              });
+            }
+
+            patchThreadCacheMessages(
+              threadCacheRef.current,
+              resolvedConversationId,
+              applyPollUpdate,
+            );
+          }
+
+          return;
+        }
       }
 
       const reactionPatch = extractReactionEvent(event.payload);
@@ -4887,6 +4971,33 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
       void stopTypingSignaling();
     };
   }, []);
+
+  useEffect(() => {
+    if (!selectedId) {
+      return;
+    }
+
+    const hasOpenPoll = () => messagesRef.current.some((message) => message.poll);
+
+    const tick = () => {
+      if (!hasOpenPoll()) {
+        return;
+      }
+
+      const activeId = selectedIdRef.current;
+
+      if (activeId && mainViewRef.current === 'chat') {
+        void refreshActiveThreadSilentlyRef.current(activeId);
+      }
+    };
+
+    const interval = window.setInterval(tick, 4_000);
+  void tick();
+
+    return () => {
+      window.clearInterval(interval);
+    };
+  }, [selectedId]);
 
   useEffect(() => {
     const catchUpAfterFocus = () => {
@@ -7710,6 +7821,7 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
         }
 
         if (isAlreadyDeletedForEveryoneError(result.error)) {
+          dropActivityNotificationsForMessage(messageId);
           return;
         }
 
@@ -7719,11 +7831,14 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
         return;
       }
 
+      dropActivityNotificationsForMessage(messageId);
+
       if (savedMessageIds.has(messageId)) {
         void unsaveChatMessage(selectedId, messageId);
       }
 
       patchThreadCacheMessages(threadCacheRef.current, selectedId, applyLocalDelete);
+      void syncNotifications();
       return;
     }
 
@@ -7743,6 +7858,10 @@ export default function ChatPage({ onSessionExpired }: ChatPageProps) {
       toast.error(result.error);
       return;
     }
+
+    dropActivityNotificationsForMessage(messageId);
+    rememberLocallyHiddenMessage(messageId);
+    void syncNotifications();
 
     if (savedMessageIds.has(messageId)) {
       void unsaveChatMessage(selectedId, messageId);

@@ -4,6 +4,7 @@ import {
   FiBellOff,
   FiCheck,
   FiChevronDown,
+  FiChevronRight,
   FiClock,
   FiEdit2,
   FiEye,
@@ -46,6 +47,11 @@ import {
   type UserProfileState,
 } from '../../shared/profile';
 import { formatTimezoneLabel, getTimezoneOptions } from '../../shared/timezones';
+import {
+  STATUS_MESSAGE_PRESETS,
+  formatStatusPresetMessage,
+  parseStatusMessageDisplay,
+} from '../../shared/statusPresets';
 import { getUserAvatarUrl, getUserId, getUserInitials } from '../../shared/user';
 import {
   getEffectivePresenceStatus,
@@ -427,6 +433,7 @@ export function ProfileSettingsView({
   const [saving, setSaving] = useState(false);
   const [statusUi, setStatusUi] = useState('Available');
   const [statusMessage, setStatusMessage] = useState('');
+  const [statusClearAfter, setStatusClearAfter] = useState("Don't clear");
   const [savedStatusMessage, setSavedStatusMessage] = useState('');
   const [timezone, setTimezone] = useState('UTC');
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
@@ -620,6 +627,10 @@ export function ProfileSettingsView({
       setStatusUi(apiStatusToUi(nextProfile.status));
       setStatusMessage(nextProfile.statusMessage);
       setSavedStatusMessage(nextProfile.statusMessage);
+      const matchedPreset = STATUS_MESSAGE_PRESETS.find(
+        (preset) => formatStatusPresetMessage(preset) === nextProfile.statusMessage.trim(),
+      );
+      setStatusClearAfter(matchedPreset?.duration ?? "Don't clear");
       setManualPresenceStatus(nextProfile.status, nextProfile.statusMessage);
       setTimezone(nextProfile.timezone);
       setAvatarUrl((current) =>
@@ -907,6 +918,17 @@ export function ProfileSettingsView({
   const handleStatusMessageChange = (message: string) => {
     setStatusMessage(message);
   };
+
+  const handleApplyStatusPreset = (index: number) => {
+    const preset = STATUS_MESSAGE_PRESETS[index];
+    if (!preset) {
+      return;
+    }
+    setStatusMessage(formatStatusPresetMessage(preset));
+    setStatusClearAfter(preset.duration);
+  };
+
+  const statusMessageEmoji = parseStatusMessageDisplay(statusMessage).emoji;
 
   const handleSaveStatusMessage = async () => {
     if (statusMessage === savedStatusMessage) return;
@@ -2086,18 +2108,26 @@ export function ProfileSettingsView({
 
                 <section>
                   <h4 className="mb-3 text-sm font-semibold text-app-text">Status message</h4>
-                  <SectionCard className="p-5">
-                    <label
-                      className="mb-1.5 block text-sm font-semibold text-app-text"
-                      htmlFor="profile-status-message"
-                    >
-                      Message
+                  <SectionCard className="space-y-4 p-5">
+                    <div>
+                      <p className="text-[11px] font-semibold uppercase tracking-wider text-app-muted">
+                        Status message
+                      </p>
+                      <p className="mt-1 text-xs text-app-muted">
+                        Shown on your profile and to teammates (same as Flexhubs mobile).
+                      </p>
+                    </div>
+                    <label className="sr-only" htmlFor="profile-status-message">
+                      Status message
                     </label>
-                    <div className="relative">
+                    <div className="relative flex items-center rounded-xl border border-app-border bg-app-chat-bg pl-3 focus-within:border-accent">
+                      <span className="select-none text-xl" aria-hidden="true">
+                        {statusMessageEmoji}
+                      </span>
                       <input
                         id="profile-status-message"
                         type="text"
-                        placeholder="What's on your mind?"
+                        placeholder="What's your current status?"
                         value={statusMessage}
                         onChange={(event) => handleStatusMessageChange(event.target.value)}
                         onKeyDown={(e) => {
@@ -2105,7 +2135,7 @@ export function ProfileSettingsView({
                             void handleSaveStatusMessage();
                           }
                         }}
-                        className="w-full rounded-xl border border-app-border bg-app-chat-bg px-3 py-2.5 pr-10 text-sm text-app-text focus:border-accent focus:outline-none"
+                        className="min-w-0 flex-1 border-0 bg-transparent py-2.5 pr-10 text-sm text-app-text focus:outline-none focus:ring-0"
                       />
                       <button
                         type="button"
@@ -2119,6 +2149,46 @@ export function ProfileSettingsView({
                       >
                         <FiCheck className="text-base" aria-hidden="true" />
                       </button>
+                    </div>
+
+                    <div>
+                      <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-app-muted">
+                        Quick presets
+                      </p>
+                      <ul className="overflow-hidden rounded-xl border border-app-border">
+                        {STATUS_MESSAGE_PRESETS.map((preset, index) => (
+                          <li key={preset.label}>
+                            <button
+                              type="button"
+                              className={`flex w-full items-center justify-between gap-3 px-3.5 py-3 text-left transition-colors hover:bg-app-chat-hover ${
+                                index < STATUS_MESSAGE_PRESETS.length - 1 ? 'border-b border-app-border' : ''
+                              }`}
+                              onClick={() => handleApplyStatusPreset(index)}
+                            >
+                              <span className="flex min-w-0 items-center gap-3">
+                                <span className="text-xl" aria-hidden="true">
+                                  {preset.emoji}
+                                </span>
+                                <span className="min-w-0">
+                                  <span className="block text-sm font-semibold text-app-text">
+                                    {preset.label}
+                                  </span>
+                                  <span className="text-xs text-app-muted">{preset.duration}</span>
+                                </span>
+                              </span>
+                              <FiChevronRight className="h-4 w-4 shrink-0 text-app-muted" aria-hidden="true" />
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    <div className="flex items-center justify-between rounded-xl border border-app-border px-3.5 py-3">
+                      <div>
+                        <p className="text-sm font-semibold text-app-text">Clear status after</p>
+                        <p className="mt-0.5 text-xs text-app-muted">{statusClearAfter}</p>
+                      </div>
+                      <FiClock className="h-[18px] w-[18px] shrink-0 text-accent-soft" aria-hidden="true" />
                     </div>
                   </SectionCard>
                 </section>

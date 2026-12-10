@@ -1061,7 +1061,7 @@ export function mergeMessageUpdates(
       : previous.deletedForEveryone ?? incoming.deletedForEveryone,
     status: mergeMessageDeliveryStatus(previous.status, incoming.status),
     readBy: incoming.readBy.length > 0 ? incoming.readBy : previous.readBy,
-    poll: incoming.poll ?? previous.poll,
+    poll: mergeMessagePollUpdates(previous.poll, incoming.poll),
   };
 }
 
@@ -2614,6 +2614,7 @@ export function normalizeMessagePoll(record: Record<string, unknown>): MessagePo
   for (const vote of [
     ...(Array.isArray(source.myVotes) ? source.myVotes : []),
     ...(Array.isArray(source.myVoteIds) ? source.myVoteIds : []),
+    ...(Array.isArray(source.myVoteOptionIds) ? source.myVoteOptionIds : []),
     ...(Array.isArray(record.myVotes) ? record.myVotes : []),
   ]) {
     if (typeof vote === 'string') {
@@ -2692,6 +2693,37 @@ export function normalizeMessagePoll(record: Record<string, unknown>): MessagePo
     allowMultiple,
     totalVotes,
   };
+}
+
+export function pollVoteCountsSignature(poll: MessagePoll | null | undefined): string {
+  if (!poll) {
+    return '';
+  }
+
+  return `${poll.totalVotes}|${poll.options.map((option) => `${option.id}:${option.voteCount}:${option.votedByMe ? 1 : 0}`).join(',')}`;
+}
+
+export function mergeMessagePollUpdates(
+  previous: MessagePoll | null,
+  incoming: MessagePoll | null,
+): MessagePoll | null {
+  if (!incoming) {
+    return previous;
+  }
+
+  if (!previous) {
+    return incoming;
+  }
+
+  const options = incoming.options.map((option) => {
+    const prior = previous.options.find((entry) => entry.id === option.id);
+    return {
+      ...option,
+      votedByMe: option.votedByMe || prior?.votedByMe === true,
+    };
+  });
+
+  return { ...incoming, options };
 }
 
 function readMessageEditedAt(record: Record<string, unknown>): string | null {
